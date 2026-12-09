@@ -11,6 +11,62 @@ import { RETRY_KINDS, parseRetries, parseRetryDelay } from "./retry.mjs";
 export const ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const MAX_PROMPT_BYTES = 16 * 1024;
 
+// The levels `pi --thinking` accepts (see `pi --help`). pi treats an invalid
+// level as a warning and keeps its default, so validate here instead: a typo
+// must fail at `add` time, not silently run at the wrong effort.
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+export function validateThinking(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (raw === true) fail(`--thinking requires a value`, 2);
+  const level = String(raw);
+  if (!THINKING_LEVELS.includes(level)) {
+    fail(`--thinking must be one of ${THINKING_LEVELS.join(", ")} (got '${raw}')`, 2);
+  }
+  return level;
+}
+
+// A pi tool allowlist entry: a plain tool name/pattern, or a +name/-name
+// modifier (pi's --tools accepts these forms; see `pi --help`). `none` is not
+// a pi keyword, but an allowlist containing only `none` matches no tool, which
+// is the intuitive "disable all tools" spelling; it must stand alone.
+const PLAIN_TOOL_RE = /^[A-Za-z0-9_.:*-]+$/;
+const TOOL_MODIFIER_RE = /^[+-][A-Za-z0-9_.:-]+$/;
+
+function validToolToken(token) {
+  if (token.startsWith("+") || token.startsWith("-")) return TOOL_MODIFIER_RE.test(token);
+  return PLAIN_TOOL_RE.test(token);
+}
+
+// `--tools` is stored as a normalized comma-separated string (what pi's own
+// CLI parser expects). Accepts the tool's already-typed string too.
+export function validateTools(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (raw === true) fail(`--tools requires a value`, 2);
+  if (typeof raw !== "string") fail(`--tools must be a comma-separated list of tool names`, 2);
+  const tokens = raw.split(",").map((t) => t.trim()).filter((t) => t.length > 0);
+  if (tokens.length === 0) fail(`--tools requires a non-empty comma-separated list of tool names`, 2);
+  for (const token of tokens) {
+    if (!validToolToken(token)) {
+      fail(`--tools: invalid tool name '${token}' (expected comma-separated names or patterns, or +name/-name modifiers)`, 2);
+    }
+  }
+  // Match pi's own parser: a list is either all plain names/patterns or all
+  // exact +name/-name modifiers; the two forms cannot be mixed.
+  const modifiers = tokens.filter((t) => t.startsWith("+") || t.startsWith("-"));
+  if (modifiers.length > 0) {
+    if (modifiers.length !== tokens.length) {
+      fail(`--tools: tool names cannot be mixed with +name or -name entries`, 2);
+    }
+    const pattern = modifiers.find((t) => t.slice(1).includes("*"));
+    if (pattern) fail(`--tools: +name and -name entries take exact tool names, not patterns: ${pattern}`, 2);
+  }
+  if (tokens.includes("none") && tokens.length > 1) {
+    fail(`--tools: 'none' must be used alone (it disables every tool)`, 2);
+  }
+  return [...new Set(tokens)].join(",");
+}
+
 export function validateId(id) {
   if (!id || !ID_REGEX.test(id)) {
     fail(`invalid id '${id}': must match ${ID_REGEX}`, 2);

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, statSync, readdirSync, unlinkSync, renameSync, createWriteStream } from "node:fs";
+import { existsSync, mkdirSync, chmodSync, openSync, closeSync, statSync, readdirSync, unlinkSync, renameSync, createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
@@ -12,7 +12,7 @@ import {
 } from "./catalog.mjs";
 import { writeActiveRun, transitionActiveRun, clearActiveRun, readKillRequest, processStart } from "./run-registry.mjs";
 import { retryPolicy, retryDelayFor, attemptRetryable } from "./retry.mjs";
-import { runsFile, JOB_LOG_FILES } from "./paths.mjs";
+import { runsFile, JOB_LOG_FILES, sessionsDir as defaultSessionsDir, sessionJobDir } from "./paths.mjs";
 import { transcriptStartMs } from "./format.mjs";
 import { agentAdapter } from "./agents/index.mjs";
 import { runCallback } from "./callback.mjs";
@@ -37,8 +37,10 @@ export const LOG_RETENTION_DAYS = parseRetentionDays(process.env.PI_TICK_LOG_RET
 export const LOG_CURRENT_GRACE_MS = 60 * 60 * 1000;
 export const LOG_MAX_BYTES_PER_FILE = parseInt(process.env.PI_TICK_LOG_MAX_BYTES || `${50 * 1024 * 1024}`, 10);
 
-export function pruneTranscripts(jobId, transcriptsDir, { now = Date.now(), stderr, maxBytes = TRANSCRIPT_MAX_BYTES_PER_JOB, keep = [] } = {}) {
-  const dir = join(transcriptsDir, jobId);
+// Age + size retention for a per-job directory of `.jsonl` files. Used for
+// transcripts and persistent pi sessions (same policy, separate trees).
+function pruneJsonlDir(jobId, baseDir, { now, stderr, maxBytes, keep }) {
+  const dir = join(baseDir, jobId);
   if (!existsSync(dir)) return;
   const entries = readdirSync(dir)
     .filter((f) => f.endsWith(".jsonl"))
@@ -78,8 +80,8 @@ export function pruneTranscripts(jobId, transcriptsDir, { now = Date.now(), stde
     .sort((a, b) => (transcriptStartMs(a.name, a.mtime.getTime()) - transcriptStartMs(b.name, b.mtime.getTime()))
       || (a.mtime.getTime() - b.mtime.getTime()));
 
-  // Never delete the newest transcript (the run that was just recorded; it
-  // may alone exceed the cap) or any path in `keep` (e.g. job.lastRun's).
+  // Never delete the newest file (the run that was just recorded; it may
+  // alone exceed the cap) or any path in `keep` (e.g. job.lastRun's).
   const protectedPaths = new Set(keep);
   if (remaining.length > 0) protectedPaths.add(remaining[remaining.length - 1].path);
 
@@ -94,6 +96,17 @@ export function pruneTranscripts(jobId, transcriptsDir, { now = Date.now(), stde
       stderr?.write(`pi-tick: prune: ${err.message}\n`);
     }
   }
+}
+
+export function pruneTranscripts(jobId, transcriptsDir, { now = Date.now(), stderr, maxBytes = TRANSCRIPT_MAX_BYTES_PER_JOB, keep = [] } = {}) {
+  pruneJsonlDir(jobId, transcriptsDir, { now, stderr, maxBytes, keep });
+}
+
+// Persistent sessions use the same retention policy as transcripts: 7 days
+// and 500 MiB per job, keeping the newest. Session filenames are
+// `<runId>.jsonl` (no timestamp), so ordering falls back to mtime.
+export function pruneSessions(jobId, sessionsDir, { now = Date.now(), stderr, maxBytes = TRANSCRIPT_MAX_BYTES_PER_JOB, keep = [] } = {}) {
+  pruneJsonlDir(jobId, sessionsDir, { now, stderr, maxBytes, keep });
 }
 
 export function pruneLogs(jobId, logsDir, { now = Date.now(), stderr, retentionDays = LOG_RETENTION_DAYS } = {}) {
@@ -280,7 +293,7 @@ function buildRunRecord({
   runId, jobId, triggerKind, startedAt, finishedAt,
   code, signal, spawnErr, killReason, transcriptWriteError,
   stderrBuf, finalText, finalError, effectiveModel,
-  transcriptPath, transcriptBytes, agent = "pi", taskflow = false, usage = null, errorFromFinalText = false,
+  transcriptPath, transcriptBytes, sessionPath = null, agent = "pi", taskflow = false, usage = null, errorFromFinalText = false,
   finalErrorAuthoritative = false,
 }) {
   let exitCode = typeof code === "number" ? code : 1;
@@ -345,6 +358,7 @@ function buildRunRecord({
     record.transcriptPath = transcriptPath;
     if (transcriptBytes != null) record.transcriptBytes = transcriptBytes;
   }
+  if (sessionPath) record.sessionPath = sessionPath;
   if (finalText) {
     record.finalTextPreview = finalText.length > TRANSCRIPT_FINAL_TEXT_PREVIEW
       ? finalText.slice(0, TRANSCRIPT_FINAL_TEXT_PREVIEW) + "…"
@@ -368,7 +382,7 @@ function withCallback(result, callback) {
 // per-job via lastPrunedAt (TRANSCRIPT_PRUNE_THROTTLE_MS) so high-frequency
 // jobs don't pay the readdirSync/statSync cost every run — sweeps stale
 // transcripts/logs for this job.
-async function updateLastRunAndPrune(jobId, record, { transcriptPath, finishedAt, transcriptsDir, logsDir, stderr, configWorktreeRoot = null }) {
+async function updateLastRunAndPrune(jobId, record, { transcriptPath, finishedAt, transcriptsDir, sessionsDir, logsDir, stderr, configWorktreeRoot = null }) {
   let pruneOk = false;
   let j = null;
   try {
@@ -389,6 +403,7 @@ async function updateLastRunAndPrune(jobId, record, { transcriptPath, finishedAt
             error: record.error,
           };
           if (transcriptPath) j.lastRun.transcriptPath = transcriptPath;
+          if (record.sessionPath) j.lastRun.sessionPath = record.sessionPath;
           if (record.tokens) j.lastRun.tokens = record.tokens;
           if (record.costUsd != null) j.lastRun.costUsd = record.costUsd;
           if (record.agent) j.lastRun.agent = record.agent;
@@ -414,6 +429,14 @@ async function updateLastRunAndPrune(jobId, record, { transcriptPath, finishedAt
       const pruneNowMs = Date.now();
       try { pruneTranscripts(jobId, transcriptsDir, { now: pruneNowMs, stderr }); } catch (err) {
         stderr.write(`pi-tick: prune failed: ${err.message}\n`);
+      }
+      try {
+        pruneSessions(jobId, sessionsDir, {
+          now: pruneNowMs, stderr,
+          keep: record.sessionPath ? [record.sessionPath] : [],
+        });
+      } catch (err) {
+        stderr.write(`pi-tick: prune sessions failed: ${err.message}\n`);
       }
       try { pruneLogs(jobId, logsDir, { now: pruneNowMs, stderr }); } catch (err) {
         stderr.write(`pi-tick: prune logs failed: ${err.message}\n`);
@@ -455,7 +478,7 @@ function appendRunRecord(record) {
 // "not running" with a stale lastRun; --on-complete starts last so a slow
 // callback cannot hold the slot or delay `pi-tick kill`/concurrency checks.
 async function finishRun(job, record, { ownerId, iso = null, transcriptPath = null, transcriptBytes = null, options, callback = null }) {
-  const { transcriptsDir, logsDir, stderr = process.stderr, worktreeDir } = options;
+  const { transcriptsDir, sessionsDir = defaultSessionsDir(), logsDir, stderr = process.stderr, worktreeDir } = options;
   // Retry-chain fields only on a chain's records: a job without --retries
   // writes exactly the record it always did (no chainId = attempt 1, final).
   if (record.chainId) record.finalAttempt = true;
@@ -466,13 +489,13 @@ async function finishRun(job, record, { ownerId, iso = null, transcriptPath = nu
   if (iso) await finalizeIsolation(job, iso, record, { runId: record.runId, stderr });
   appendRunRecord(record);
   await updateLastRunAndPrune(job.id, record, {
-    transcriptPath, finishedAt: record.finishedAt, transcriptsDir, logsDir, stderr, configWorktreeRoot: worktreeDir ?? null,
+    transcriptPath, finishedAt: record.finishedAt, transcriptsDir, sessionsDir, logsDir, stderr, configWorktreeRoot: worktreeDir ?? null,
   });
   clearActiveRun(job.id, ownerId);
   return withCallback({
     exitCode: record.exitCode, reason: record.reason, error: record.error,
     startedAt: record.startedAt, finishedAt: record.finishedAt, runId: record.runId,
-    transcriptPath, transcriptBytes, tokens: record.tokens, finalTextPreview: record.finalTextPreview,
+    transcriptPath, transcriptBytes, sessionPath: record.sessionPath ?? null, tokens: record.tokens, finalTextPreview: record.finalTextPreview,
     ...(record.costUsd != null ? { costUsd: record.costUsd } : {}),
     ...(record.chainId ? { attempt: record.attempt } : {}),
     ...(record.isolate ? { branch: record.branch ?? null, diffstat: record.diffstat ?? null } : {}),
@@ -744,7 +767,7 @@ async function runJobInner(job, trigger, options) {
   if (whenStdout !== null) env.PI_TICK_WHEN_STDOUT = whenStdout;
   // The adapter decides how the prompt is built and delivered ({{when.stdout}}
   // substitution included) and what run mode it is in; see agents/index.mjs.
-  const plan = adapter.plan(job, { defaultModel, whenStdout: whenStdout ?? "" });
+  const plan = adapter.plan(job, { defaultModel, whenStdout: whenStdout ?? "", runId });
   const { taskflow: isTaskflow } = adapter.classify(job);
   const { effectiveModel } = plan;
   // options.executable is the agent's binary as `run` resolved it; direct
@@ -807,7 +830,7 @@ async function runJobInner(job, trigger, options) {
 
   const ctx = {
     job, adapter, chainId, triggerKind, env: adapter.env(env), runCwd, executable, plan, effectiveModel, isTaskflow,
-    options, chain, maxAttempts, pidStart, chainStartedAt: startedAt,
+    whenStdout: whenStdout ?? "", options, chain, maxAttempts, pidStart, chainStartedAt: startedAt,
   };
 
   try {
@@ -901,12 +924,34 @@ async function runJobInner(job, trigger, options) {
 // rejects. `wallMs` is what is left of the chain's --timeout-ms (0 = no limit).
 function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
   const {
-    job, adapter, chainId, triggerKind, env, runCwd, executable, plan, effectiveModel, isTaskflow,
+    job, adapter, chainId, triggerKind, env, runCwd, executable, effectiveModel, isTaskflow, whenStdout,
     options, chain, maxAttempts, pidStart, chainStartedAt,
   } = ctx;
   const { transcriptsDir, spawnFn = spawn, stderr = process.stderr } = options;
   const drainMs = Number.isFinite(options.drainMs) ? options.drainMs : STREAM_DRAIN_MS;
   const chainFields = maxAttempts > 1 ? { chainId, attempt } : {};
+  // A retry attempt gets its own runId, hence its own transcript and session.
+  // Recompute the adapter plan per attempt so --session names that run's file.
+  const plan = adapter.plan(job, {
+    defaultModel: options.defaultModel, whenStdout, runId,
+  });
+  if (plan.sessionPath) {
+    const sDir = sessionJobDir(job.id);
+    try {
+      mkdirSync(sDir, { recursive: true, mode: 0o700 });
+      chmodSync(sDir, 0o700);
+      // pi creates the session file lazily with the child process umask
+      // (usually 0644). Pre-create it 0600 so it is never readable by others
+      // while pi runs; pi's SessionManager.open accepts an empty file and
+      // rewrites the header into the same inode, preserving the mode. The
+      // post-exit chmod below remains as defense-in-depth.
+      const fd = openSync(plan.sessionPath, "a", 0o600);
+      closeSync(fd);
+      chmodSync(plan.sessionPath, 0o600);
+    } catch (err) {
+      stderr.write(`pi-tick: cannot prepare session ${plan.sessionPath}: ${err.message}\n`);
+    }
+  }
 
   let transcriptStream = null;
   let transcriptPath = null;
@@ -949,6 +994,7 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
         spawnErr: err, stderrBuf: "", finalText: "", effectiveModel, agent: adapter.id,
         errorFromFinalText: adapter.errorFallbackFromFinalText,
         transcriptPath: existingTranscriptPath, transcriptBytes,
+        sessionPath: plan.sessionPath ?? null,
       });
       Object.assign(record, chainFields);
       return {
@@ -1144,6 +1190,12 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
 
       const finishedAt = new Date().toISOString();
 
+      // pi creates the session file lazily with the process umask; tighten it
+      // to 0600 (the containing directory is already 0700).
+      if (plan.sessionPath && existsSync(plan.sessionPath)) {
+        try { chmodSync(plan.sessionPath, 0o600); } catch { /* best effort */ }
+      }
+
       let transcriptBytes = null;
       if (transcriptPath && existsSync(transcriptPath)) {
         try { transcriptBytes = statSync(transcriptPath).size; } catch { /* best effort */ }
@@ -1164,7 +1216,8 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
         code, signal, spawnErr, killReason, transcriptWriteError,
         stderrBuf, finalText: rpc.getFinalText(), finalError: rpc.getFinalError(), effectiveModel,
         usage: adapter.usage(rpc.getLastUsage()),
-        transcriptPath, transcriptBytes, agent: adapter.id, taskflow: isTaskflow,
+        transcriptPath, transcriptBytes, sessionPath: plan.sessionPath ?? null,
+        agent: adapter.id, taskflow: isTaskflow,
         errorFromFinalText: adapter.errorFallbackFromFinalText,
         finalErrorAuthoritative: typeof rpc.finalErrorIsAuthoritative === "function" && rpc.finalErrorIsAuthoritative(),
       });

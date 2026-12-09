@@ -19,6 +19,7 @@ export const BOOLEAN_FLAGS = new Set([
   "diff", // show
   "fix", // doctor
   "no-meta", // show
+  "persist-session", // add
   "help",
 ]);
 

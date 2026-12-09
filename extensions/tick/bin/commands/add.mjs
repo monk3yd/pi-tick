@@ -15,7 +15,7 @@ import { ensureDataDirs, loadCatalog, saveCatalog, findJob, findJobIgnoreCase, w
 import { parseFlags, flagString, flagOptionalString, flagOptionalU32 } from "../argv.mjs";
 import { fail } from "../errors.mjs";
 import { PiTickError } from "../catalog.mjs";
-import { validateId, validatePrompt, validateCwd, validateExecutable, validateWhen, parseWhenTimeout, validateIsolation, validateRetry } from "../validate.mjs";
+import { validateId, validatePrompt, validateCwd, validateExecutable, validateWhen, parseWhenTimeout, validateIsolation, validateRetry, validateThinking, validateTools } from "../validate.mjs";
 import { buildSchedule, KIND_INTERVAL, KIND_DAILY, KIND_WEEKLY, KIND_ONCE } from "../schedule.mjs";
 import { cmdEnableInternal } from "./enable.mjs";
 
@@ -70,6 +70,14 @@ export async function createTick(params, { stdout = process.stdout, stderr = pro
   try { agent = agentAdapter(params.agent == null ? "pi" : String(params.agent)).id; }
   catch (err) { fail(err.message, 2); }
   if (model && !agentAdapter(agent).supportsModel) fail(`${agent} jobs take no --model`, 2);
+  // pi-only invocation controls. Validated even when the field is absent so
+  // both the CLI and tick_create surface the same errors.
+  const thinking = validateThinking(params.thinking);
+  const tools = validateTools(params.tools);
+  const persistSession = params.persistSession === true;
+  for (const [flag, given] of [["--thinking", thinking !== null], ["--tools", tools !== null], ["--persist-session", persistSession]]) {
+    if (given && agent !== "pi") fail(`${agent} jobs take no ${flag}`, 2);
+  }
   const onComplete = params.onComplete == null ? null : params.onComplete;
   if (onComplete !== null && (typeof onComplete !== "string" || !isAbsolute(onComplete))) {
     fail(`--on-complete must be an absolute path to an executable`, 2);
@@ -119,6 +127,9 @@ export async function createTick(params, { stdout = process.stdout, stderr = pro
     enabled: false,
     ...(kind === KIND_ONCE ? { onceConsumedAt: null } : {}),
     model,
+    thinking,
+    tools,
+    persistSession,
     ...(agent !== "pi" ? { agent } : {}),
     ...(onComplete ? { onComplete } : {}),
     ...(when !== null ? { when } : {}),
@@ -189,7 +200,7 @@ export async function createTick(params, { stdout = process.stdout, stderr = pro
 }
 
 export async function cmdAdd(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv, { flags: ["prompt","cwd","kind","enabled","model","agent","on-complete","when","when-timeout","isolate","base","worktree-dir","setup","setup-timeout","retries","retry-delay","timeout-ms","idle-timeout-ms","max-output-bytes","kill-grace-ms","minutes","seconds","offset-minutes","offset-seconds","time","days","at"], positionals: 1 });
+  const flags = parseFlags(argv, { flags: ["prompt","cwd","kind","enabled","model","thinking","tools","persist-session","agent","on-complete","when","when-timeout","isolate","base","worktree-dir","setup","setup-timeout","retries","retry-delay","timeout-ms","idle-timeout-ms","max-output-bytes","kill-grace-ms","minutes","seconds","offset-minutes","offset-seconds","time","days","at"], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`add requires a job id`, 2);
   const id = pos[0];
@@ -198,6 +209,9 @@ export async function cmdAdd(argv, { stdout = process.stdout, stderr = process.s
   const kind = flagString(flags, "kind");
   const enabled = flags.enabled === true || flags.enabled === "true";
   const model = flagOptionalString(flags, "model");
+  const thinking = flagOptionalString(flags, "thinking");
+  const tools = flagOptionalString(flags, "tools");
+  const persistSession = flags["persist-session"] === true || flags["persist-session"] === "true";
   const agent = flagOptionalString(flags, "agent");
   const onComplete = flagOptionalString(flags, "on-complete");
   const when = flagOptionalString(flags, "when");
@@ -226,6 +240,9 @@ export async function cmdAdd(argv, { stdout = process.stdout, stderr = process.s
     scheduleOpts: flags,
     enabled,
     model,
+    thinking,
+    tools,
+    persistSession,
     // CLI-only: the tick_create tool never passes an agent, onComplete,
     // when, isolation or retries (see agents/command.mjs, callback.mjs,
     // guard.mjs, worktree.mjs and retry.mjs).

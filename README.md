@@ -107,6 +107,9 @@ Flags for `add`:
 - `--time HH:MM` — for `daily` and `weekly` (24h)
 - `--days mon,wed,fri` — for `weekly` (comma-separated, case-insensitive)
 - `--model <id>` — optional, passed to `pi` / `claude` / `agy` as `--model` (rejected for command jobs)
+- `--thinking <level>` — pi only: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; passed as `--thinking`.
+- `--tools <list>` — pi only: comma-separated tool allowlist or patterns (`read,bash,grep`, `+codemode`, `-ask_question`); `none` disables every tool. Passed as `--tools`.
+- `--persist-session` — pi only: keep a resumable pi session per run at `sessions/<id>/<runId>.jsonl` instead of `--no-session` (default off). `show` prints the resume command; sessions use the transcript retention policy.
 - `--agent pi|command|claude|agy` — optional, default `pi`; see [Agents](#agents) and [Command jobs](#command-jobs---agent-command). CLI-only.
 - `--on-complete <abs path>` — optional executable run after each run; see [Completion hook](#completion-hook---on-complete). CLI-only.
 - `--when "<shell cmd>"` — optional guard run before each fire; see [Guard commands](#guard-commands---when). CLI-only.
@@ -750,6 +753,9 @@ still create-and-enable in one call by passing `enabled: true` to
 ├── runs/                                 # per-job transcripts (mode 0700)
 │   └── nightly-recap/                    # one dir per job
 │       └── 2026-06-15T02-00-04-123Z_7c8a1234.jsonl
+├── sessions/                             # --persist-session jobs (mode 0700)
+│   └── nightly-recap/                    # one dir per job
+│       └── 7c8a1234.jsonl                # <runId>.jsonl (mode 0600)
 ├── worktrees/                            # --isolate worktree runs (default root; removed after each run)
 │   └── nightly-deps/7c8a1234/            # <jobId>/<runId>
 └── logs/                                 # scheduler + hook output (mode 0700)
@@ -850,6 +856,9 @@ One JSON object per line, append-only:
   transcript, and no agent ran. `error` holds the message (≤ 200 chars) when
   `exitCode` is non-zero.
 - `agent` — present only for non-pi jobs (`"command"`).
+- `sessionPath` — present only for `--persist-session` pi jobs: the run's
+  resumable session file (`sessions/<jobId>/<runId>.jsonl`). Resume it with
+  `pi --session <path>`.
 - Jobs with `--retries` add `chainId` (the first attempt's `runId`, shared by
   all attempts of one run), `attempt` (1-based) and `finalAttempt` (`false`
   for a failure that was retried). Records without them are a single, final

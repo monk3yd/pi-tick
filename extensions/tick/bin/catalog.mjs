@@ -8,6 +8,8 @@ import {
   logsDir,
   JOB_LOG_FILES,
   transcriptsDir,
+  sessionsDir,
+  sessionJobDir,
   configFile,
 } from "./paths.mjs";
 
@@ -61,8 +63,11 @@ export function cleanupJobArtifacts(id, { stderr }) {
     }
   }
   try { rmSync(transcriptJobDir(id), { recursive: true, force: true }); } catch (err) {
-    if (err && err.code === "ENOENT") return;
-    stderr.write(`pi-tick: delete: ${err.message}\n`);
+    if (err && err.code !== "ENOENT") stderr.write(`pi-tick: delete: ${err.message}\n`);
+  }
+  // Persistent sessions are per-job too; never leave them behind on delete.
+  try { rmSync(sessionJobDir(id), { recursive: true, force: true }); } catch (err) {
+    if (err && err.code !== "ENOENT") stderr.write(`pi-tick: delete: ${err.message}\n`);
   }
 }
 
@@ -78,6 +83,7 @@ export function ensureDataDirs() {
   mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
   mkdirSync(logsDir(), { recursive: true, mode: 0o700 });
   mkdirSync(transcriptsDir(), { recursive: true, mode: 0o700 });
+  mkdirSync(sessionsDir(), { recursive: true, mode: 0o700 });
   createEmptyCatalog();
 }
 

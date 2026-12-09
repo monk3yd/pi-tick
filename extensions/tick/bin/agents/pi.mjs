@@ -3,6 +3,7 @@
 // hooks of the adapter interface (see agents/index.mjs). runner.mjs owns
 // process lifetime, timers and storage.
 import { substituteWhenStdout } from "../guard.mjs";
+import { sessionPathFor } from "../paths.mjs";
 import { prettyPrintTranscript } from "../transcript-view.mjs";
 
 function taskflowPrompt(prompt) {
@@ -62,23 +63,41 @@ export function protectPromptArg(prompt) {
 // into a slash command or a taskflow call; the substituted text only supplies
 // the text that is sent.
 //
-// Returns { args, stdin, prompt, effectiveModel }.
-export function plan(job, { defaultModel, whenStdout = "" } = {}) {
+// Returns { args, stdin, prompt, effectiveModel, sessionPath? }.
+//
+// `runId` is required when job.persistSession is set: it names the run's
+// session file under <dataDir>/sessions/<jobId>/<runId>.jsonl. The runner
+// creates the directory (0700) before spawning; plan only decides the argv.
+export function plan(job, { defaultModel, whenStdout = "", runId = null } = {}) {
   const promptText = substituteWhenStdout(job.prompt, whenStdout ?? "");
   const tfBase = taskflowPrompt(job.prompt);
   const tfPrompt = tfBase && (taskflowPrompt(promptText) ?? tfBase);
   const isSlashCommand = !tfBase && job.prompt.trimStart().startsWith("/");
-  const args = isSlashCommand ? ["--mode", "rpc", "--no-session"] : ["--mode", "json", "-p", "--no-session"];
+  if (job.persistSession && runId == null) {
+    throw new Error("pi plan: persistSession requires a runId");
+  }
+  const sessionPath = job.persistSession ? sessionPathFor(job.id, runId) : null;
+  const modeArgs = isSlashCommand ? ["--mode", "rpc"] : ["--mode", "json", "-p"];
+  // Default remains ephemeral (upstream --no-session). --persist-session
+  // swaps in --session <path> so the run can be resumed with
+  // `pi --session <path>`; pi creates the file lazily on the first message.
+  const args = [...modeArgs, ...(sessionPath ? ["--session", sessionPath] : ["--no-session"])];
   const effectiveModel = job.model ?? defaultModel ?? null;
   if (effectiveModel) args.push("--model", effectiveModel);
-  if (tfPrompt) args.push("--tools", "taskflow");
+  if (job.thinking) args.push("--thinking", job.thinking);
+  // A saved taskflow must only get the taskflow tool, whatever --tools says.
+  const tools = tfPrompt ? "taskflow" : job.tools;
+  if (tools) args.push("--tools", tools);
   if (!isSlashCommand) {
     let text = tfPrompt || promptText;
     // A non-slash prompt must not become one through the inserted text.
     if (!tfPrompt && text.trimStart().startsWith("/")) text = ` ${text}`;
     args.push(protectPromptArg(text));
   }
-  return { args, stdin: isSlashCommand ? "rpc" : "ignore", prompt: promptText, effectiveModel };
+  return {
+    args, stdin: isSlashCommand ? "rpc" : "ignore", prompt: promptText, effectiveModel,
+    ...(sessionPath ? { sessionPath } : {}),
+  };
 }
 
 // ─── Other adapter hooks ────────────────────────────────────────────────

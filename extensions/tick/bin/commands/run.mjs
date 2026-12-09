@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { ensureDataDirs, loadCatalog, findJob, loadConfig, claimOnceJob, appendJsonl, ensureFileMode } from "../catalog.mjs";
-import { transcriptsDir, logsDir, runsFile } from "../paths.mjs";
+import { transcriptsDir, sessionsDir, logsDir, runsFile } from "../paths.mjs";
 import { parseFlags } from "../argv.mjs";
 import { fail } from "../errors.mjs";
 import { resolveNodePath, augmentedPath } from "../bin-resolve.mjs";
@@ -176,6 +176,7 @@ export async function cmdRun(argv, { stdout = process.stdout, stderr = process.s
     nodePath: nodeBinary,
     executable: agentBinary,
     transcriptsDir: transcriptsDir(),
+    sessionsDir: sessionsDir(),
     logsDir: logsDir(),
     envPath: augmentedPath(),
     defaultModel: config.defaultModel,

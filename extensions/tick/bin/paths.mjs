@@ -58,6 +58,22 @@ export function transcriptsDir() {
   return join(dataDir(), "runs");
 }
 
+// Persistent pi sessions for jobs added with --persist-session. One file per
+// run: sessions/<jobId>/<runId>.jsonl (mode 0600, directory 0700), matching
+// the per-job/per-run shape of transcriptsDir(). A session is only allocated
+// when the job asks for it; otherwise pi runs with --no-session.
+export function sessionsDir() {
+  return join(dataDir(), "sessions");
+}
+
+export function sessionJobDir(jobId) {
+  return join(sessionsDir(), jobId);
+}
+
+export function sessionPathFor(jobId, runId) {
+  return join(sessionJobDir(jobId), `${runId}.jsonl`);
+}
+
 // Where every other sibling .mjs file (tick-core.mjs, catalog.mjs,
 // backends/*.mjs, ...) is installed is no longer answered here one function
 // per file — see bundle.mjs's installedPath(rel), which derives the layout

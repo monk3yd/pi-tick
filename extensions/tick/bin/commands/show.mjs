@@ -1,5 +1,6 @@
 // commands/show.mjs — `pi-tick show <id> [--run N|--run-id <id>] [--tail M] [--raw] [--no-meta]`.
 
+import { existsSync } from "node:fs";
 import { parseFlags } from "../argv.mjs";
 import { fail } from "../errors.mjs";
 import { findJob, loadCatalog, loadConfig } from "../catalog.mjs";
@@ -12,6 +13,15 @@ import {
   formatRunHeader,
 } from "../transcript-view.mjs";
 import { agentAdapter } from "../agents/index.mjs";
+
+// Quote a path for a copy-pasteable POSIX shell command. Simple paths stay
+// bare; anything with whitespace or shell metacharacters is single-quoted,
+// with embedded single quotes escaped as '\''.
+export function shellQuotePath(path) {
+  const p = String(path);
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(p)) return p;
+  return `'${p.replace(/'/g, `'\\''`)}'`;
+}
 
 // Upper bound on how much of a transcript `show` loads into memory. Larger
 // transcripts are tailed (the newest SHOW_MAX_BYTES), with a note.
@@ -142,7 +152,16 @@ export function cmdShow(argv, { stdout = process.stdout, stderr = process.stderr
 
   const parsedName = parseTranscriptFilename(file.name);
   const rec = parsedName ? findRunRecord(parsedName.runId) : null;
-  if (!noMeta) stdout.write(formatRunHeader(file, rec, id) + "\n");
+  if (!noMeta) {
+    stdout.write(formatRunHeader(file, rec, id) + "\n");
+    if (rec?.sessionPath) {
+      if (existsSync(rec.sessionPath)) {
+        stdout.write(`Session: ${rec.sessionPath} (resume with: pi --session ${shellQuotePath(rec.sessionPath)})\n`);
+      } else {
+        stdout.write(`Session: ${rec.sessionPath} (not written)\n`);
+      }
+    }
+  }
   if (truncNote) stdout.write(truncNote + "\n");
 
   // The job's agent decides how the transcript is rendered (and how --tail

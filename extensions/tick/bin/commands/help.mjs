@@ -14,7 +14,9 @@ Usage:
                    [--minutes N] [--seconds N] [--at ISO-8601] \\
                    [--offset-minutes N] [--offset-seconds N] \\
                    [--time HH:MM] [--days mon,wed,fri] \\
-                   [--agent pi|command|claude|agy] [--model <id>] [--on-complete <abs path>] [--enabled] \\
+                   [--agent pi|command|claude|agy] [--model <id>] \\
+                   [--thinking off|minimal|low|medium|high|xhigh|max] [--tools read,bash,grep] \\
+                   [--persist-session] [--on-complete <abs path>] [--enabled] \\
                    [--when "<shell cmd>"] [--when-timeout SECONDS] \\
                    [--isolate worktree --base <ref> [--worktree-dir <abs path>] \\
                     [--setup "<shell cmd>"] [--setup-timeout SECONDS]] \\
@@ -49,6 +51,12 @@ acceptEdits, user settings only, not retried once started); see README.
 --agent agy runs the Antigravity CLI headless (agy --print=<prompt>, prompt
 in argv, no permission restriction, conversation deleted after the run, not
 retried once started); see README.
+
+--thinking, --tools and --persist-session apply to pi jobs only. --thinking
+sets pi's thinking level; --tools is pi's comma-separated tool allowlist
+(\`none\` disables all tools). --persist-session keeps a resumable pi session
+per run at ~/.pi/agent/tick/sessions/<id>/<runId>.jsonl (otherwise runs use
+--no-session); \`show\` prints how to resume it.
 
 --on-complete runs an executable after each run is recorded, with the run
 record as JSON on stdin (30s limit). Output: logs/<id>.callback.log.
