@@ -103,12 +103,28 @@ export function resolveAgentBinary(bin, pathEnv = process.env.PATH || "") {
 // `extraDirs` (the dir of the job's agent binary, e.g. where `claude`
 // resolved; passed by enable) go right after pi's dir.
 // Order favors discovered tool dirs first; duplicates are dropped.
+// NixOS installs every package under /nix/store/<hash>-<name>/bin, which a
+// garbage collection can delete out from under a baked PATH. The stable
+// entry points are the profile symlinks (/etc/profiles/per-user/$USER/bin,
+// /run/current-system/sw/bin) that point into the store.
+function isNixStorePath(dir) {
+  return dir === "/nix/store" || dir.startsWith("/nix/store/");
+}
+
 export function augmentedPath(base = process.env.PATH || "", { extraDirs = [] } = {}) {
   const home = homedir();
   const parts = [];
   const add = (d) => { if (d && !parts.includes(d)) parts.push(d); };
-  if (process.execPath) add(dirname(process.execPath));
-  const np = resolveNodePath(); if (np) add(dirname(np));
+  // A NixOS package's node runs from /nix/store/..., so process.execPath is a
+  // store path there. Do not put it ahead of the stable profile dirs (that
+  // would bake a collectable store path into every plist/crontab/unit): try
+  // resolveNodePath() first and fall back to the store dir only if it fails.
+  const execDir = process.execPath ? dirname(process.execPath) : null;
+  const execDirIsStore = execDir !== null && isNixStorePath(execDir);
+  if (execDir && !execDirIsStore) add(execDir);
+  const np = resolveNodePath();
+  if (np) add(dirname(np));
+  else if (execDir) add(execDir);
   const pp = resolvePiPath(); if (pp) add(dirname(pp));
   for (const d of extraDirs) add(d);
   add(join(home, ".local", "bin"));

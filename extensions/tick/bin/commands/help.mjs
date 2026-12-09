@@ -5,7 +5,7 @@ import { getMinIntervalSeconds } from "../backend-info.mjs";
 
 export const HELP = `pi-tick — persistent scheduled agent tasks for Pi
 
-Backend: ${getBackend().name} (override with PI_TICK_BACKEND=launchd|cron)
+Backend: ${getBackend().name} (override with PI_TICK_BACKEND=launchd|cron|systemd)
 Minimum interval: ${getMinIntervalSeconds()}s (cron cannot express sub-minute)
 
 
@@ -37,7 +37,8 @@ Usage:
 
 Interval offsets (--offset-minutes) need whole minutes smaller than the
 interval, on a divisor of 60 minutes or an hour count dividing 24 (e.g. 2h +1h).
-cron also needs one of those for plain intervals; launchd accepts any >= 5s.
+cron also needs one of those for plain intervals; launchd and systemd accept
+any interval >= 5s.
 
 Jobs are disabled by default; pass --enabled to schedule them.
 

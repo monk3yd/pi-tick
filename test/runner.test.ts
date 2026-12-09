@@ -6,6 +6,7 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, statSync, readFileSync, mkdirSync, utimesSync, chmodSync, symlinkSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
+import { systemBin } from "./_helpers.ts";
 
 let tempDir;
 let originalDataDir;
@@ -411,10 +412,12 @@ import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
 console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "LAUNCH_OK" }] } }));
 `, { mode: 0o755 });
-    const piPath = kind === "native" ? "/bin/echo" : join(dir, "pi");
+    // /bin/echo and /bin/bash do not exist on NixOS (coreutils and bash live in
+    // the system profile), so resolve them per host.
+    const piPath = kind === "native" ? systemBin("echo") : join(dir, "pi");
     if (kind === "homebrew-wrapper") {
       // Match Homebrew's environment assignment + exec wrapper.
-      writeFileSync(piPath, `#!/bin/bash\nPI_SKIP_VERSION_CHECK="1" exec '${process.execPath}' '${js}' "$@"\n`, { mode: 0o755 });
+      writeFileSync(piPath, `#!${systemBin("bash")}\nPI_SKIP_VERSION_CHECK="1" exec '${process.execPath}' '${js}' "$@"\n`, { mode: 0o755 });
     } else if (kind === "npm-symlink") {
       symlinkSync(js, piPath);
     } else if (kind === "npm-shebang") {

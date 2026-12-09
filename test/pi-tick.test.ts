@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { parseFlags, flagOptionalString, BOOLEAN_FLAGS } from "../extensions/tick/bin/argv.mjs";
 import { validateId, validatePrompt, validateCwd } from "../extensions/tick/bin/validate.mjs";
 import { formatSchedule, formatNextFire } from "../extensions/tick/bin/display.mjs";
-import { augmentedPath } from "../extensions/tick/bin/bin-resolve.mjs";
+import { augmentedPath, resolveNodePath } from "../extensions/tick/bin/bin-resolve.mjs";
 import { cmdAdd } from "../extensions/tick/bin/commands/add.mjs";
 import { cmdList } from "../extensions/tick/bin/commands/list.mjs";
 import { cmdDelete } from "../extensions/tick/bin/commands/delete.mjs";
@@ -242,8 +242,14 @@ test("renderPlist: no EnvironmentVariables block when envPath is absent", () => 
 test("augmentedPath: includes the running node's dir, Homebrew, and system dirs; deduped; no empties", () => {
   const p = augmentedPath("/usr/bin:/bin");
   const parts = p.split(":");
-  // the node executing the tests is the most reliable anchor under launchd
-  assert.ok(parts.includes(dirname(process.execPath)), "should include dir of process.execPath");
+  // The node executing the tests is the most reliable anchor under launchd.
+  // On NixOS it runs from /nix/store, which is not baked in: resolveNodePath()
+  // finds the stable profile symlink instead (see bin-resolve.test.ts).
+  const resolvedNode = resolveNodePath();
+  assert.ok(
+    parts.includes(dirname(process.execPath)) || (resolvedNode !== null && parts.includes(dirname(resolvedNode))),
+    "should include the dir of the node running the tests (or the resolved node)",
+  );
   assert.ok(parts.includes("/opt/homebrew/bin"), "should include Homebrew (Apple silicon)");
   assert.ok(parts.includes("/usr/local/bin"), "should include Homebrew (Intel)/usr-local");
   for (const sys of ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]) {

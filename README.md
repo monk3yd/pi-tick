@@ -1,7 +1,7 @@
 # Pi Tick
 
 > Persistent scheduled agent tasks for [Pi](https://pi.dev), backed by
-> launchd (macOS) or cron (Linux).
+> launchd (macOS), cron or systemd `--user` (Linux).
 
 Register a prompt + a schedule, and `pi-tick` fires it via your OS's
 native scheduler. The runner spawns `pi` in a fresh session (or, with
@@ -21,7 +21,7 @@ exactly on time — the scheduler owns the timer.
 - Use the `/tick` slash command inside Pi to list, run, and delete jobs.
 - Use the `tick_create` / `tick_list` / `tick_delete` LLM tools to schedule
   from inside an agent session.
-- launchd or cron fires the job at the scheduled time; the runner streams the full
+- launchd, cron or systemd `--user` fires the job at the scheduled time; the runner streams the full
   transcript, writes a `RunRecord` to `runs.jsonl`, and updates `lastRun` on
   the catalog. Transcripts are kept for 7 days or 500 MB per job, whichever
   comes first.
@@ -80,10 +80,10 @@ pi-tick delete nightly-recap
 
 | Command | Purpose |
 |---|---|
-| `pi-tick add <id> ...` | Create a job in the catalog. **Disabled by default** — pass `--enabled` to also register a launchd plist. |
+| `pi-tick add <id> ...` | Create a job in the catalog. **Disabled by default** — pass `--enabled` to also register the scheduler entry (launchd plist, crontab line or systemd unit). |
 | `pi-tick list [--json]` | Print all jobs as a table (or JSON). An enabled job shows `stale` or `overdue` instead of `scheduled` when `doctor` would flag it. |
-| `pi-tick delete <id>` | Remove a job (also unloads its plist if enabled). For a worktree-isolated job, also removes leftover worktree directories; its `tick/<id>/*` branches are kept and listed with the command to delete them. |
-| `pi-tick enable <id>` | Register / re-register the launchd plist. Idempotent; skips re-registering a job that is currently running. |
+| `pi-tick delete <id>` | Remove a job (also unloads its scheduler entry — plist, crontab line or systemd units — if enabled, and cleans up an orphaned entry when the job is already gone from the catalog). For a worktree-isolated job, also removes leftover worktree directories; its `tick/<id>/*` branches are kept and listed with the command to delete them. |
+| `pi-tick enable <id>` | Register / re-register the scheduler entry. Idempotent; skips re-registering a job that is currently running. |
 | `pi-tick disable <id>` | Unload the plist and rename it to `.plist.disabled`. |
 | `pi-tick run <id> [--manual [--no-when]]` | Fire a job. With `--manual` it runs even if the job is disabled (and runs its `--when` guard; `--no-when` bypasses it); without it (scheduler path) disabled jobs are skipped with exit 0. Only one run per job at a time: a start while the job is already running is refused (exit 5 with `--manual`, exit 0 from the scheduler). SIGTERM/SIGINT to the runner kills pi's process tree and records the run as `terminated` (exit 143). |
 | `pi-tick kill <id> [--grace-ms N]` | Terminate a running job's process group: SIGTERM, then SIGKILL after the grace period (default 5s). The run is recorded as `killed` (exit 143). A job waiting to retry (`--retries`) is cancelled instead: its next attempt never starts. |
@@ -118,7 +118,7 @@ Flags for `add`:
 - `--setup-timeout SECONDS` — optional, with `--setup`; default 300.
 - `--retries N` — optional, `0`–`5` (default `0`, off): re-run a failed attempt that cannot have changed anything; `daily`, `weekly` and `once` jobs only. See [Retries](#retries---retries). CLI-only.
 - `--retry-delay <dur>` — optional, with `--retries`: wait before the first retry, `1s`–`1h` (`30s`, `5m`, `1h`); default `30s`, doubled per retry up to 1h.
-- `--enabled` — also register the schedule (launchd plist / crontab entry) in the same call
+- `--enabled` — also register the schedule (launchd plist / crontab entry / systemd unit) in the same call
 
 Runtime limits (all optional, in ms/bytes; `0` disables where allowed):
 
@@ -499,8 +499,8 @@ without any error. `pi-tick doctor` checks every enabled job (or one `id`):
 
 | Status | Meaning |
 |---|---|
-| `stale` | The launchd/cron entry is missing, not loaded, differs from what `enable` registered, or a baked path is gone: node, the stable CLI, pi, `cwd`, `--on-complete`. For `--isolate worktree` jobs also: `cwd` is not a git work tree, `--base` no longer resolves, or a configured worktree root is missing or not writable. |
-| `overdue` | The last run started before the previous expected fire. Calendar jobs get 10 minutes of grace; interval jobs tolerate one missed fire; plain launchd `StartInterval` jobs (no fixed phase) are overdue after two intervals plus 5 minutes. cron does not catch up after sleep, so a fire missed while asleep shows as `overdue`. |
+| `stale` | The launchd/cron/systemd entry is missing, not loaded, differs from what `enable` registered, or a baked path is gone: node, the stable CLI, pi, `cwd`, `--on-complete`. For `--isolate worktree` jobs also: `cwd` is not a git work tree, `--base` no longer resolves, or a configured worktree root is missing or not writable. |
+| `overdue` | The last run started before the previous expected fire. Calendar jobs get 10 minutes of grace; interval jobs tolerate one missed fire; plain launchd `StartInterval` / systemd `OnUnitActiveSec` jobs (no fixed phase) are overdue after two intervals plus 5 minutes. cron and interval timers do not catch up after sleep, so a fire missed while asleep shows as `overdue`. |
 | `failing` | The last run failed, including a `guard_failed` run (its `--when` guard crashed or timed out) and a `worktree_failed` / `setup_failed` run (the worktree or its `--setup` failed, so the agent never ran). A `skipped` run is healthy. |
 
 `--fix` re-runs `enable` for jobs a fresh registration can repair (missing,
@@ -516,7 +516,7 @@ attention.
 | `/tick list` | Show all jobs (plain-text table). |
 | `/tick run <id>` | Fire a job manually, even if disabled. The `RunRecord` is marked `triggerKind: "manual"`. |
 | `/tick kill <id>` | Terminate a running job's process tree. |
-| `/tick enable <id>` | Register the job with the active backend (launchd/cron) so it starts firing. |
+| `/tick enable <id>` | Register the job with the active backend (launchd/cron/systemd) so it starts firing. |
 | `/tick disable <id>` | Unregister the job from the backend without deleting it. |
 | `/tick delete <id>` | Delete a job. |
 | `/tick log [id]` | List recent runs. |
@@ -616,15 +616,16 @@ exactly and rejects the rest with a clear error at `add` / `enable` time.
 |---|---|---|
 | launchd | any interval ≥ 5s (`StartInterval`) | calendar form only (below); offset must be whole minutes and smaller than the interval |
 | cron | 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 minutes (`*/N`) or 1, 2, 3, 4, 6, 8, 12, 24 hours (`0 */H`) | calendar form only (below) |
+| systemd | any interval ≥ 5s (`OnActiveSec` + `OnUnitActiveSec`) | calendar form only (below) |
 
 Calendar form: an interval of N minutes where 60 is divisible by N (minute
 list every hour), or of H whole hours where 24 is divisible by H (hour list
 at a fixed minute). Examples: `every 2h +1h` fires at 01:00, 03:00, ...;
 `every 1h +30m` fires at :30; `every 3h +30m` fires at 00:30, 03:30, ....
 With an offset launchd gets `StartCalendarInterval` only (never together
-with `StartInterval`). Without an offset launchd jobs count from load/last
-run, so the "next fire" shown is an approximation; calendar-form jobs show
-the real next wall-clock time.
+with `StartInterval`). Without an offset launchd and systemd jobs count from
+load/last run (`StartInterval` / `OnUnitActiveSec`), so the "next fire" shown
+is an approximation; calendar-form jobs show the real next wall-clock time.
 
 ### Linux (cron)
 
@@ -652,6 +653,34 @@ the real next wall-clock time.
   `~/.pi/agent/tick/logs/<id>.out.log` and `.err.log`, mirroring the
   macOS launchd behavior.
 
+### Linux (systemd)
+
+Selected automatically on a Linux host that has **no `crontab` but does have
+`systemctl`** (NixOS, minimal containers); a host with both keeps using cron.
+Force it with `PI_TICK_BACKEND=systemd`.
+
+- **User units, not system units.** One `pi-tick-<id>.service` (`Type=oneshot`,
+  `ExecStart=<node> <cli> run <id>`) plus one `pi-tick-<id>.timer` live in
+  `~/.config/systemd/user/` (override with `PI_TICK_SYSTEMD_DIR`; the binary is
+  `PI_TICK_SYSTEMCTL`, default `systemctl`). `enable` runs
+  `systemctl --user daemon-reload` and `systemctl --user enable --now`; nothing
+  needs `sudo` and your other user units are untouched.
+- **Min interval 5s**, like launchd: without an offset the timer is monotonic
+  (`OnActiveSec` for the first fire, then `OnUnitActiveSec`), so any cadence
+  counts from the previous run. Intervals with an offset use `OnCalendar=`
+  (see "Interval support" above).
+- **`daily`/`weekly`/`once` catch up.** They are calendar timers with
+  `Persistent=true`, so a fire missed while the machine was off runs once at
+  the next boot/login — what launchd does on wake. A missed *interval* fire is
+  not caught up (it simply waits for the next one), exactly like cron; `doctor`
+  reports it as `overdue`.
+- **Output goes to log files.** `StandardOutput=append:` /
+  `StandardError=append:` write `~/.pi/agent/tick/logs/<id>.out.log` and
+  `.err.log`, and the `PATH` (plus any `PI_TICK_*` overrides) seen by `enable`
+  is baked into `Environment=` lines, since a unit's own `PATH` is minimal.
+- **Long runs are fine.** `Type=oneshot` disables systemd's start timeout, so a
+  job is never SIGTERMed for taking longer than 90s.
+
 ## One-shot schedules
 
 A one-shot job uses an absolute ISO-8601 timestamp and minute precision:
@@ -673,15 +702,17 @@ consumption) do not consume or re-enable the schedule. Failed external runs rema
 
 ## Backends
 
-`pi-tick` dispatches to one of two backends based on `process.platform`:
+`pi-tick` dispatches to one of three backends based on `process.platform`
+and the tools the host actually has:
 
 | Platform | Backend | Min interval | Schedule files |
 |---|---|---:|---|
 | macOS (`darwin`) | launchd | 5s | `~/Library/LaunchAgents/dev.pi.tick.<id>.plist` |
-| Everything else | user crontab | 60s | the user's crontab (entries tagged `# pi-tick: <id>`) |
+| Linux with `crontab` on `PATH` | user crontab | 60s | the user's crontab (entries tagged `# pi-tick: <id>`) |
+| Linux without `crontab`, with `systemctl` (NixOS) | systemd `--user` | 5s | `~/.config/systemd/user/pi-tick-<id>.{service,timer}` |
 
-Override for testing with `PI_TICK_BACKEND=launchd` or
-`PI_TICK_BACKEND=cron`. The active backend is reported in the
+Override with `PI_TICK_BACKEND=launchd`, `PI_TICK_BACKEND=cron` or
+`PI_TICK_BACKEND=systemd`. The active backend is reported in the
 `pi-tick help` output.
 
 ## Default-disabled safety

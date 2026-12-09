@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- systemd `--user` backend for Linux (`PI_TICK_BACKEND=systemd`, or auto-selected on a host with no `crontab` but with `systemctl`, e.g. NixOS): one `pi-tick-<id>.service` (`Type=oneshot`) plus `pi-tick-<id>.timer` under `~/.config/systemd/user`, activated with `systemctl --user daemon-reload` + `enable --now`. No-offset intervals are monotonic (`OnActiveSec` + `OnUnitActiveSec`, min 5s); offset intervals use `OnCalendar`; `daily`/`weekly`/`once` are `Persistent=true` so they catch up after downtime. `PI_TICK_SYSTEMD_DIR` and `PI_TICK_SYSTEMCTL` override the unit directory and binary. `pi-tick delete` also removes orphan units for an id that is no longer in the catalog, and a `cwd`/logs path that systemd would alter (trailing space, trailing backslash) is refused at `enable` time instead of being silently mangled.
+
 ### Fixed
+- NixOS: the `PATH` baked into a scheduler entry no longer puts the `/nix/store/...-nodejs-*/bin` that `process.execPath` reports ahead of the stable profile symlinks (`/etc/profiles/per-user/$USER/bin`, `/run/current-system/sw/bin`) — a `nix-collect-garbage` could delete it. The resolved `node`'s directory is preferred; the store path is only a last-resort fallback.
+- NixOS: the test suite's isolated `PATH` includes `/run/current-system/sw/bin` (coreutils and `sh` live there, not in `/usr/bin` or `/bin`), so the 28 host-dependent failures on NixOS are gone.
 - cron: the baked `PATH` and `PI_TICK_*` overrides moved from the crontab line into `<data>/cron-env/<id>.sh`, which the line sources. With a long `PATH` the line exceeded Debian cron's 1000-character limit and `enable` failed with "command too long". Re-enable cron jobs to pick this up.
 - `list`/`kill` and the overlap check no longer mistake a live run for a dead one when they run with another `TZ` than the runner (process start times are now compared in UTC); a false `orphaned` record was logged and a second run could start.
 - `--isolate worktree` with `--setup`: files the agent creates inside a directory that setup created are now committed (they were dropped along with setup's own files).

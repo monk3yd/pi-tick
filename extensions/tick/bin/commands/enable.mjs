@@ -28,6 +28,8 @@ export const SCHEDULER_ENV_NAMES = [
   "PI_TICK_PLIST_DIR",
   "PI_TICK_CRONTAB",
   "PI_TICK_LAUNCHCTL",
+  "PI_TICK_SYSTEMD_DIR",
+  "PI_TICK_SYSTEMCTL",
 ];
 
 export function schedulerEnvVars(env = process.env) {

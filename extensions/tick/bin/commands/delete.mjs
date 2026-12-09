@@ -9,6 +9,7 @@ import { validateId } from "../validate.mjs";
 import { existsSync } from "node:fs";
 import { activeBackend } from "../backend-info.mjs";
 import { exactPlistFiles } from "../backends/launchd.mjs";
+import { exactUnitFiles } from "../backends/systemd.mjs";
 
 export async function cmdDelete(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
   const flags = parseFlags(argv, { flags: [], positionals: 1 });
@@ -26,17 +27,19 @@ export async function cmdDelete(argv, { stdout = process.stdout, stderr = proces
   }
   const preJob = findJob(pre, id);
   if (!preJob) {
-    // Orphan cleanup (launchd): no catalog entry, but plist files for exactly
-    // this id remain (e.g. from an older delete). Remove only those.
+    // Orphan cleanup (launchd/systemd): no catalog entry, but scheduler files
+    // for exactly this id remain (e.g. from an older delete). Remove only those.
     const backend = activeBackend();
     // Job ids are case-sensitive but default APFS is not: `Foo` must never
     // clean up (or be mistaken for) job `foo`'s files.
     const similar = findJobIgnoreCase(pre, id);
     if (similar) fail(`no such job '${id}'; did you mean '${similar.id}'? (ids are case-sensitive; nothing deleted)`, 1);
-    if (backend.name === "launchd" && exactPlistFiles(id).length > 0) {
+    const orphanFiles = backend.name === "launchd" ? exactPlistFiles(id)
+      : backend.name === "systemd" ? exactUnitFiles(id) : [];
+    if (orphanFiles.length > 0) {
       const r = await backend.unregisterAndDelete(id);
       if (!r.ok) fail(r.error, 1);
-      stdout.write(`no such job '${id}' in catalog; removed orphan launchd plist file(s)\n`);
+      stdout.write(`no such job '${id}' in catalog; removed orphan ${backend.name} scheduler file(s)\n`);
       return 0;
     }
     stderr.write(`pi-tick: no such job: ${id}\n`);

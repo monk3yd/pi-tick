@@ -8,7 +8,7 @@
 //     // env.HOME, env.PI_TICK_DATA_DIR, env.PI_TICK_PLIST_DIR, env.PATH
 //   });
 
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, statSync, chmodSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, statSync, chmodSync, readFileSync, existsSync, readdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep, delimiter } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -60,6 +60,52 @@ export function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> 
   });
 }
 
+// The system bin dirs stubs may rely on (`rm`, `cat`, `env`, `sh`, ...). Only
+// dirs that actually exist are included, so macOS/Ubuntu keep exactly the PATH
+// they had before. NixOS has no /usr/bin or /bin coreutils: they all live in
+// the merged system profile at /run/current-system/sw/bin.
+const SYSTEM_BIN_DIRS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+const NIXOS_SYSTEM_BIN = "/run/current-system/sw/bin";
+
+// That NixOS dir also holds every system package's binaries, node and pi
+// included. Linking it into the test PATH verbatim would make `which()` find a
+// real `node`/`pi` where a test relies on it being ABSENT (or stubbed), so a
+// curated copy is linked instead, minus the binaries pi-tick itself resolves.
+const MASKED_SYSTEM_BINS = [
+  "node", "nodejs", "npm", "npx", "corepack", "pi",
+  "claude", "agy", "crontab", "systemctl", "launchctl",
+];
+
+let curatedSystemBin: string | null = null;
+
+function nixosSystemBinDir(): string {
+  if (curatedSystemBin) return curatedSystemBin;
+  const dir = tempDir("pi-tick-sysbin-");
+  for (const name of readdirSync(NIXOS_SYSTEM_BIN)) {
+    if (MASKED_SYSTEM_BINS.includes(name)) continue;
+    try { symlinkSync(join(NIXOS_SYSTEM_BIN, name), join(dir, name)); } catch { /* unlinkable: skip */ }
+  }
+  curatedSystemBin = dir;
+  return dir;
+}
+
+export function systemBinPath(): string {
+  const dirs = SYSTEM_BIN_DIRS.filter((d) => existsSync(d));
+  if (existsSync(NIXOS_SYSTEM_BIN)) dirs.push(nixosSystemBinDir());
+  return dirs.length > 0 ? dirs.join(delimiter) : "/usr/bin:/bin";
+}
+
+// Absolute path of a system binary that is not in the same dir on every host
+// (/bin/echo and /bin/bash do not exist on NixOS). Returns `fallback` when no
+// candidate exists, so a test still fails loudly instead of skipping.
+export function systemBin(name: string, fallback = `/bin/${name}`): string {
+  for (const d of SYSTEM_BIN_DIRS.concat(NIXOS_SYSTEM_BIN)) {
+    const p = join(d, name);
+    if (existsSync(p)) return p;
+  }
+  return fallback;
+}
+
 export function setupEnv(opts: {
   dataDir: string;
   plistDir: string;
@@ -76,7 +122,7 @@ export function setupEnv(opts: {
   // builtins like `rm` / `cat` / `env` (not just our test stubs).
   // Without this, stubs that try to truncate a file via `rm -f` would
   // silently fail and the file would just get appended to.
-  const systemPath = "/usr/bin:/bin";
+  const systemPath = systemBinPath();
   return {
     HOME: opts.home ?? tmpDir,
     PI_TICK_DATA_DIR: opts.dataDir,
