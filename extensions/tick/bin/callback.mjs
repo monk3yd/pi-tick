@@ -5,8 +5,9 @@
 // <logsDir>/<jobId>.callback.log, which pruneLogs ages out and rotates like
 // the scheduler logs. A callback never retries the job or changes its
 // recorded outcome; it is killed (with its process group) after
-// CALLBACK_TIMEOUT_MS. When the job has a `--when` guard that passed, its
-// stdout is in the callback's environment as PI_TICK_WHEN_STDOUT. For a
+// CALLBACK_TIMEOUT_MS. Its environment carries PI_TICK_RUN_ID and
+// PI_TICK_JOB_ID, like the agent's. When the job has a `--when` guard that
+// passed, its stdout is in the callback's environment as PI_TICK_WHEN_STDOUT. For a
 // worktree-isolated job (`--isolate worktree`) the record carries `branch` and
 // `diffstat`, and PI_TICK_WORKTREE (already removed by then) and
 // PI_TICK_SOURCE_CWD are set.
@@ -47,6 +48,9 @@ export function runCallback(job, record, { logsDir, stderr = process.stderr, tim
       delete env.PI_TICK_WORKTREE;
       delete env.PI_TICK_SOURCE_CWD;
       if (whenStdout !== null) env.PI_TICK_WHEN_STDOUT = whenStdout;
+      // The record's own identity, as the agent's child env carried it.
+      env.PI_TICK_RUN_ID = record.runId;
+      env.PI_TICK_JOB_ID = record.jobId;
       Object.assign(env, extraEnv);
       child = spawnFn(job.onComplete, [], { cwd: job.cwd, env, detached: true, stdio: ["pipe", fd, fd] });
     } catch (err) {

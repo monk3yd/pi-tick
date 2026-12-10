@@ -579,6 +579,27 @@ loading from it and older ones are deleted. Existing plists pick up a new
 version automatically. `session_start`, `npm run sync` and `npm run install:cli`
 all use the same installer (`extensions/tick/install-bundle.mjs`).
 
+### Run identity in the child environment
+
+Every command a run spawns — the agent (`pi`, `claude`, `agy` or a `command`
+job), its `--when` guard, the `--isolate worktree` setup command and the
+`--on-complete` hook — sees two variables naming the run it belongs to:
+
+| Variable | Value |
+|---|---|
+| `PI_TICK_RUN_ID` | The run's `runId`: the 8-hex-char id in `runs.jsonl`, the one `pi-tick show --run-id <runId>` takes and that names `sessions/<jobId>/<runId>.jsonl` and the transcript file. |
+| `PI_TICK_JOB_ID` | The job's id. |
+
+A scheduled job can therefore name its own output files after the run that
+produced them, and `pi-tick show --run-id` / `pi-tick log` find that run again:
+
+```sh
+out="$HOME/notes/$(date +%Y-%m-%d)T$(date +%H%M)-${PI_TICK_RUN_ID}.md"
+```
+
+With `--retries`, each attempt gets its own `runId` (and transcript), so the
+variables name that attempt — exactly what its `runs.jsonl` record says.
+
 ## Platform notes
 
 ### macOS (launchd)

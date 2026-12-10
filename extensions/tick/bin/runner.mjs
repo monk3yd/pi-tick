@@ -748,7 +748,15 @@ async function runJobInner(job, trigger, options) {
   const triggerKind = trigger || "external";
 
   // PWD matches cwd so shells and tools that trust $PWD see the job's directory.
-  const env = { ...process.env, PWD: job.cwd, CONTEXT_MODE_BRIDGE_DEPTH: process.env.CONTEXT_MODE_BRIDGE_DEPTH || "1" };
+  // PI_TICK_RUN_ID / PI_TICK_JOB_ID name the run the child belongs to, so a
+  // scheduled job can name its own output files after it (the same runId that
+  // `pi-tick show --run-id` takes and that names sessions/<jobId>/<runId>.jsonl
+  // and the transcript). The guard and setup commands get them too; a retry
+  // attempt overrides PI_TICK_RUN_ID with its own id (see runAttempt).
+  const env = {
+    ...process.env, PWD: job.cwd, CONTEXT_MODE_BRIDGE_DEPTH: process.env.CONTEXT_MODE_BRIDGE_DEPTH || "1",
+    PI_TICK_RUN_ID: runId, PI_TICK_JOB_ID: job.id,
+  };
   if (envPath) env.PATH = envPath;
   delete env.PI_TICK_WHEN_STDOUT;
   delete env.PI_TICK_WORKTREE;
@@ -928,6 +936,9 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
     options, chain, maxAttempts, pidStart, chainStartedAt,
   } = ctx;
   const { transcriptsDir, spawnFn = spawn, stderr = process.stderr } = options;
+  // A retry attempt has its own runId (its own transcript and session), so the
+  // child's PI_TICK_RUN_ID names THIS attempt, exactly as runs.jsonl records it.
+  const childEnv = { ...env, PI_TICK_RUN_ID: runId, PI_TICK_JOB_ID: job.id };
   const drainMs = Number.isFinite(options.drainMs) ? options.drainMs : STREAM_DRAIN_MS;
   const chainFields = maxAttempts > 1 ? { chainId, attempt } : {};
   // A retry attempt gets its own runId, hence its own transcript and session.
@@ -976,7 +987,7 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
     child = spawnFn(executable, plan.args, {
       cwd: runCwd,
       stdio: [plan.stdin === "ignore" ? "ignore" : "pipe", "pipe", "pipe"],
-      env,
+      env: childEnv,
       // detached makes the child its own process-group leader, so /tick
       // kill (issue #47) can signal -child.pid to reach every descendant
       // the child itself spawned, not just the immediate pi process.
@@ -1172,7 +1183,7 @@ function runAttempt(ctx, { runId, attempt, startedAt, wallMs }) {
       if (typeof adapter.afterRun === "function") {
         let note = null;
         try {
-          note = await adapter.afterRun({ lifecycle: rpc, executable, env, cwd: runCwd });
+          note = await adapter.afterRun({ lifecycle: rpc, executable, env: childEnv, cwd: runCwd });
         } catch (err) {
           note = `${adapter.id} post-run cleanup failed: ${err && err.message}`;
         }
