@@ -99,6 +99,9 @@ export function cmdShow(argv, { stdout = process.stdout, stderr = process.stderr
     let configRoot = null;
     try { guarded = findJob(loadCatalog(), id); } catch { /* no catalog: nothing to show */ }
     if (guarded?.when) stdout.write(`guard (--when): ${guarded.when}${guarded.whenTimeout ? ` (timeout ${guarded.whenTimeout}s)` : ""}\n`);
+    if (guarded?.skills) {
+      stdout.write(`skills: ${guarded.skills}${guarded.skills === "none" ? " (--no-skills)" : " (--no-skills + explicit --skill paths)"}\n`);
+    }
     if (guarded?.isolate) {
       try { configRoot = loadConfig({ stderr }).worktreeDir; } catch { /* default root */ }
       stdout.write(isolationLine(guarded, configRoot) + "\n");

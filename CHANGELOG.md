@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `pi-tick add --skills <path,...|none>`: pi jobs can offload pi's auto-discovered/configured skills (`--no-skills`) and load only specific skill files or directories (`--skill <path>`, repeatable). `none` disables all discovered skills and stores the job with `skills: "none"`; explicit paths are normalized, validated and stored as a comma-separated list. Omitted keeps pi's default discovery. Persisted on the job in `jobs.json`, forwarded by `tick_create`, and shown by `pi-tick show` when set.
 - systemd `--user` backend for Linux (`PI_TICK_BACKEND=systemd`, or auto-selected on a host with no `crontab` but with `systemctl`, e.g. NixOS): one `pi-tick-<id>.service` (`Type=oneshot`) plus `pi-tick-<id>.timer` under `~/.config/systemd/user`, activated with `systemctl --user daemon-reload` + `enable --now`. No-offset intervals are monotonic (`OnActiveSec` + `OnUnitActiveSec`, min 5s); offset intervals use `OnCalendar`; `daily`/`weekly`/`once` are `Persistent=true` so they catch up after downtime. `PI_TICK_SYSTEMD_DIR` and `PI_TICK_SYSTEMCTL` override the unit directory and binary. `pi-tick delete` also removes orphan units for an id that is no longer in the catalog, and a `cwd`/logs path that systemd would alter (trailing space, trailing backslash) is refused at `enable` time instead of being silently mangled.
 
 ### Fixed

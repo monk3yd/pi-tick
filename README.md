@@ -109,6 +109,7 @@ Flags for `add`:
 - `--model <id>` — optional, passed to `pi` / `claude` / `agy` as `--model` (rejected for command jobs)
 - `--thinking <level>` — pi only: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; passed as `--thinking`.
 - `--tools <list>` — pi only: comma-separated tool allowlist or patterns (`read,bash,grep`, `+codemode`, `-ask_question`); `none` disables every tool. Passed as `--tools`.
+- `--skills <paths|none>` — pi only: comma-separated skill files/directories to load explicitly, or `none` to disable pi's discovered and configured skills. Paths pass `--no-skills` plus one `--skill <path>` each; `none` passes only `--no-skills`. Omitted keeps pi's default discovery.
 - `--persist-session` — pi only: keep a resumable pi session per run at `sessions/<id>/<runId>.jsonl` instead of `--no-session` (default off). `show` prints the resume command; sessions use the transcript retention policy.
 - `--agent pi|command|claude|agy` — optional, default `pi`; see [Agents](#agents) and [Command jobs](#command-jobs---agent-command). CLI-only.
 - `--on-complete <abs path>` — optional executable run after each run; see [Completion hook](#completion-hook---on-complete). CLI-only.

@@ -16,7 +16,8 @@ Usage:
                    [--time HH:MM] [--days mon,wed,fri] \\
                    [--agent pi|command|claude|agy] [--model <id>] \\
                    [--thinking off|minimal|low|medium|high|xhigh|max] [--tools read,bash,grep] \\
-                   [--persist-session] [--on-complete <abs path>] [--enabled] \\
+                   [--skills <path,...|none>] [--persist-session] \\
+                   [--on-complete <abs path>] [--enabled] \\
                    [--when "<shell cmd>"] [--when-timeout SECONDS] \\
                    [--isolate worktree --base <ref> [--worktree-dir <abs path>] \\
                     [--setup "<shell cmd>"] [--setup-timeout SECONDS]] \\
@@ -52,9 +53,12 @@ acceptEdits, user settings only, not retried once started); see README.
 in argv, no permission restriction, conversation deleted after the run, not
 retried once started); see README.
 
---thinking, --tools and --persist-session apply to pi jobs only. --thinking
-sets pi's thinking level; --tools is pi's comma-separated tool allowlist
-(\`none\` disables all tools). --persist-session keeps a resumable pi session
+--thinking, --tools, --skills and --persist-session apply to pi jobs only.
+--thinking sets pi's thinking level; --tools is pi's comma-separated tool
+allowlist (\`none\` disables all tools). --skills is a comma-separated list of
+explicit skill files/directories to load, or \`none\` to disable pi's
+discovered and configured skills (explicit paths still load, so \`none\` is used
+alone). --persist-session keeps a resumable pi session
 per run at ~/.pi/agent/tick/sessions/<id>/<runId>.jsonl (otherwise runs use
 --no-session); \`show\` prints how to resume it.
 

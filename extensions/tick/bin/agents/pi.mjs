@@ -49,6 +49,17 @@ export function protectPromptArg(prompt) {
   return /^[-@]/.test(prompt) ? ` ${prompt}` : prompt;
 }
 
+// pi's skill invocation controls: `--no-skills` disables discovered and
+// configured skills, and each explicit `--skill <path>` still loads. A job's
+// normalized `skills` is either absent (default discovery), `none`, or a
+// comma-separated list of explicit paths. Omitted means no skill flags at all,
+// so pi keeps its normal discovery behavior.
+export function skillArgs(skills) {
+  if (!skills) return [];
+  if (skills === "none") return ["--no-skills"];
+  return ["--no-skills", ...String(skills).split(",").flatMap((p) => ["--skill", p])];
+}
+
 // ─── Phase: spawn plan ──────────────────────────────────────────────────
 // Pure: which pi invocation mode a job runs under and the argv that follow
 // from it. Slash-command jobs run via pi's RPC mode (stdin "rpc": the prompt
@@ -88,6 +99,7 @@ export function plan(job, { defaultModel, whenStdout = "", runId = null } = {}) 
   // A saved taskflow must only get the taskflow tool, whatever --tools says.
   const tools = tfPrompt ? "taskflow" : job.tools;
   if (tools) args.push("--tools", tools);
+  args.push(...skillArgs(job.skills));
   if (!isSlashCommand) {
     let text = tfPrompt || promptText;
     // A non-slash prompt must not become one through the inserted text.

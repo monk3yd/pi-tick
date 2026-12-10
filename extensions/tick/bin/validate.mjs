@@ -67,6 +67,36 @@ export function validateTools(raw) {
   return [...new Set(tokens)].join(",");
 }
 
+// `--skills` is stored as a normalized comma-separated list of explicit skill
+// paths, or the single keyword `none` (case-insensitive) to disable pi's
+// discovered and configured skills. `none` disables discovery only; explicit
+// paths still load, so it must not be mixed with paths. A path is a skill file
+// or directory, given as pi's `--skill <path>` expects it.
+export function validateSkills(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (raw === true) fail(`--skills requires a value`, 2);
+  if (typeof raw !== "string") fail(`--skills must be a comma-separated list of skill paths or 'none'`, 2);
+  if (raw.trim() === "") fail(`--skills requires a non-empty comma-separated list of skill paths or 'none'`, 2);
+  const tokens = raw.split(",").map((t) => t.trim());
+  if (tokens.some((t) => t.length === 0)) {
+    fail(`--skills: empty path in comma-separated list`, 2);
+  }
+  if (tokens.length === 1 && tokens[0].toLowerCase() === "none") return "none";
+  if (tokens.some((t) => t.toLowerCase() === "none")) {
+    fail(`--skills: 'none' must be used alone (it disables all discovered skills)`, 2);
+  }
+  for (const token of tokens) {
+    // A path starting with '-' would be read as an option; `./-name` is fine.
+    if (token.startsWith("-")) {
+      fail(`--skills: invalid skill path '${token}' (must not start with '-')`, 2);
+    }
+    if (/[\u0000-\u001f\u007f]/.test(token)) {
+      fail(`--skills: invalid skill path '${token}' (contains a control character)`, 2);
+    }
+  }
+  return [...new Set(tokens)].join(",");
+}
+
 export function validateId(id) {
   if (!id || !ID_REGEX.test(id)) {
     fail(`invalid id '${id}': must match ${ID_REGEX}`, 2);

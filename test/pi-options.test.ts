@@ -1,5 +1,6 @@
 // test/pi-options.test.ts — pi-only invocation controls: --thinking, --tools,
-// and --persist-session (session allocation, retention, show/list/delete).
+// --skills, and --persist-session (session allocation, retention,
+// show/list/delete).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -9,13 +10,13 @@ import {
 } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { withTempDir, setupEnv, withEnv, teardownEnv, writeStub, readStubLog } from "./_helpers.ts";
-import { validateThinking, validateTools, THINKING_LEVELS } from "../extensions/tick/bin/validate.mjs";
+import { validateThinking, validateTools, validateSkills, THINKING_LEVELS } from "../extensions/tick/bin/validate.mjs";
 import { createTick, cmdAdd } from "../extensions/tick/bin/commands/add.mjs";
 import { cmdRun } from "../extensions/tick/bin/commands/run.mjs";
 import { cmdDelete } from "../extensions/tick/bin/commands/delete.mjs";
 import { cmdList } from "../extensions/tick/bin/commands/list.mjs";
 import { cmdShow } from "../extensions/tick/bin/commands/show.mjs";
-import { plan } from "../extensions/tick/bin/agents/pi.mjs";
+import { plan, skillArgs } from "../extensions/tick/bin/agents/pi.mjs";
 import { pruneSessions } from "../extensions/tick/bin/runner.mjs";
 import { loadCatalog, saveCatalog, safeTimestamp, appendJsonl } from "../extensions/tick/bin/catalog.mjs";
 import { sessionsDir, sessionJobDir, sessionPathFor, transcriptsDir, runsFile } from "../extensions/tick/bin/paths.mjs";
@@ -63,27 +64,58 @@ test("tools: comma-separated allowlists are trimmed, deduped and validated", () 
   }
 });
 
+test("skills: paths are trimmed, deduped and validated; none is a lone keyword", () => {
+  assert.equal(validateSkills(" path/a , path/b,path/a "), "path/a,path/b");
+  assert.equal(validateSkills("none"), "none");
+  assert.equal(validateSkills(" NONE "), "none");
+  assert.equal(validateSkills(".pi/skills/wiki/llm-wiki-lint,.pi/skills/wiki/llm-wiki-maintain"),
+    ".pi/skills/wiki/llm-wiki-lint,.pi/skills/wiki/llm-wiki-maintain");
+  assert.equal(validateSkills(undefined), null);
+  assert.equal(validateSkills(null), null);
+  for (const bad of ["", "   ", "a,,b", "a, ,b", "none,a", "a,NONE", "-missing", "a\nb", true, 42]) {
+    assert.throws(() => validateSkills(bad as any), /--skills/);
+  }
+});
+
+test("skillArgs: no flags when unset, --no-skills for none, repeatable --skill for paths", () => {
+  assert.deepEqual(skillArgs(undefined), []);
+  assert.deepEqual(skillArgs(null), []);
+  assert.deepEqual(skillArgs(""), []);
+  assert.deepEqual(skillArgs("none"), ["--no-skills"]);
+  assert.deepEqual(skillArgs("path/a,path/b"), ["--no-skills", "--skill", "path/a", "--skill", "path/b"]);
+});
+
 // ─── createTick / cmdAdd ────────────────────────────────────────────────
 
-test("createTick persists thinking/tools/persistSession and defaults them for every job", async () => {
+test("createTick persists thinking/tools/skills/persistSession and defaults them for every job", async () => {
   await inEnv(async ({ dataDir }) => {
     const job = await createTick({
       jobId: "opts", prompt: "hi", cwd: "/tmp", scheduleKind: "interval",
-      scheduleOpts: { minutes: 5 }, thinking: "xhigh", tools: " read, bash ", persistSession: true,
+      scheduleOpts: { minutes: 5 }, thinking: "xhigh", tools: " read, bash ",
+      skills: " path/a , path/b,path/a ", persistSession: true,
     }, { stdout: quiet, stderr: quiet });
     assert.equal(job.thinking, "xhigh");
     assert.equal(job.tools, "read,bash");
+    assert.equal(job.skills, "path/a,path/b");
     assert.equal(job.persistSession, true);
     const stored = JSON.parse(readFileSync(join(dataDir, "jobs.json"), "utf8")).jobs[0];
     assert.equal(stored.thinking, "xhigh");
     assert.equal(stored.tools, "read,bash");
+    assert.equal(stored.skills, "path/a,path/b");
     assert.equal(stored.persistSession, true);
+
+    const disabled = await createTick({
+      jobId: "skills-none", prompt: "hi", cwd: "/tmp", scheduleKind: "interval",
+      scheduleOpts: { minutes: 5 }, skills: "NONE",
+    }, { stdout: quiet, stderr: quiet });
+    assert.equal(disabled.skills, "none");
 
     const plain = await createTick({
       jobId: "plain", prompt: "hi", cwd: "/tmp", scheduleKind: "interval", scheduleOpts: { minutes: 5 },
     }, { stdout: quiet, stderr: quiet });
     assert.equal(plain.thinking, null);
     assert.equal(plain.tools, null);
+    assert.equal(plain.skills, null);
     assert.equal(plain.persistSession, false);
   });
 });
@@ -94,6 +126,8 @@ test("createTick rejects pi-only options on non-pi agents and bad values", async
     for (const [field, value, re] of [
       ["thinking", "low", /command jobs take no --thinking/],
       ["tools", "read", /command jobs take no --tools/],
+      ["skills", "none", /command jobs take no --skills/],
+      ["skills", "path/a", /command jobs take no --skills/],
       ["persistSession", true, /command jobs take no --persist-session/],
     ] as const) {
       await assert.rejects(
@@ -109,33 +143,47 @@ test("createTick rejects pi-only options on non-pi agents and bad values", async
       createTick({ ...base, tools: "read,bash grep" }, { stdout: quiet, stderr: quiet }),
       /invalid tool name/,
     );
+    await assert.rejects(
+      createTick({ ...base, skills: "none,path/a" }, { stdout: quiet, stderr: quiet }),
+      /--skills: 'none' must be used alone/,
+    );
     // Explicitly absent/false is fine for non-pi.
     await createTick({ ...base, jobId: "cmd", agent: "command", persistSession: false }, { stdout: quiet, stderr: quiet });
   });
 });
 
-test("cmdAdd parses --thinking/--tools/--persist-session (including =false) and rejects invalid input", async () => {
+test("cmdAdd parses --thinking/--tools/--skills/--persist-session (including = values) and rejects invalid input", async () => {
   await inEnv(async ({ dataDir }) => {
     const argv = (id: string, ...extra: string[]) => [
       id, "--prompt", "p", "--cwd", "/tmp", "--kind", "interval", "--minutes", "5", ...extra,
     ];
-    assert.equal(await cmdAdd(argv("a1", "--thinking", "medium", "--tools", "read,bash", "--persist-session"), { stdout: quiet, stderr: quiet }), 0);
+    assert.equal(await cmdAdd(argv("a1", "--thinking", "medium", "--tools", "read,bash", "--skills", "path/a,path/b", "--persist-session"), { stdout: quiet, stderr: quiet }), 0);
     let job = JSON.parse(readFileSync(join(dataDir, "jobs.json"), "utf8")).jobs.find((j: any) => j.id === "a1");
     assert.equal(job.thinking, "medium");
     assert.equal(job.tools, "read,bash");
+    assert.equal(job.skills, "path/a,path/b");
     assert.equal(job.persistSession, true);
 
-    await cmdAdd(argv("a2", "--thinking=high", "--tools=read", "--persist-session=false"), { stdout: quiet, stderr: quiet });
+    await cmdAdd(argv("a2", "--thinking=high", "--tools=read", "--skills=none", "--persist-session=false"), { stdout: quiet, stderr: quiet });
     job = JSON.parse(readFileSync(join(dataDir, "jobs.json"), "utf8")).jobs.find((j: any) => j.id === "a2");
     assert.equal(job.thinking, "high");
     assert.equal(job.tools, "read");
+    assert.equal(job.skills, "none");
     assert.equal(job.persistSession, false);
+
+    await cmdAdd(argv("a3"), { stdout: quiet, stderr: quiet });
+    job = JSON.parse(readFileSync(join(dataDir, "jobs.json"), "utf8")).jobs.find((j: any) => j.id === "a3");
+    assert.equal(job.skills, null);
 
     await assert.rejects(cmdAdd(argv("bad1", "--thinking", "loud")), /--thinking must be one of/);
     await assert.rejects(cmdAdd(argv("bad2", "--thinking")), /--thinking requires a value/);
     await assert.rejects(cmdAdd(argv("bad3", "--tools")), /--tools requires a value/);
     await assert.rejects(cmdAdd(argv("bad4", "--agent", "command", "--thinking", "low")), /command jobs take no --thinking/);
     await assert.rejects(cmdAdd(argv("bad5", "--agent", "command", "--persist-session")), /command jobs take no --persist-session/);
+    await assert.rejects(cmdAdd(argv("bad6", "--skills")), /--skills requires a value/);
+    await assert.rejects(cmdAdd(argv("bad7", "--skills", "a,,b")), /empty path/);
+    await assert.rejects(cmdAdd(argv("bad8", "--agent", "command", "--skills", "none")), /command jobs take no --skills/);
+    await assert.rejects(cmdAdd(argv("bad9", "--skills", "none,path/a")), /'none' must be used alone/);
     assert.equal(existsSync(join(dataDir, "jobs.json")), true);
     assert.equal(JSON.parse(readFileSync(join(dataDir, "jobs.json"), "utf8")).jobs.some((j: any) => j.id.startsWith("bad")), false);
   });
@@ -165,6 +213,33 @@ test("pi plan: thinking, tools and session argv in json and rpc modes", async ()
     const tf = plan({ ...base, prompt: "/tf:daily x=1", tools: "read,bash" }, {});
     assert.equal(tf.args.includes("--tools"), true);
     assert.equal(tf.args[tf.args.indexOf("--tools") + 1], "taskflow");
+  });
+});
+
+test("pi plan: --skills none and explicit paths in json and rpc modes, omitted adds nothing", async () => {
+  await inEnv(async () => {
+    const base = { id: "skills", prompt: "hello", model: "m" };
+    // Omitted: neither --no-skills nor --skill is passed.
+    const omitted = plan(base, {});
+    assert.equal(omitted.args.includes("--no-skills"), false);
+    assert.equal(omitted.args.includes("--skill"), false);
+
+    assert.deepEqual(plan({ ...base, skills: "none" }, {}), {
+      args: ["--mode", "json", "-p", "--no-session", "--model", "m", "--no-skills", "hello"],
+      stdin: "ignore", prompt: "hello", effectiveModel: "m",
+    });
+    assert.deepEqual(plan({ ...base, skills: "path/a,path/b" }, {}), {
+      args: [
+        "--mode", "json", "-p", "--no-session", "--model", "m",
+        "--no-skills", "--skill", "path/a", "--skill", "path/b", "hello",
+      ],
+      stdin: "ignore", prompt: "hello", effectiveModel: "m",
+    });
+    // RPC (slash-command) jobs get the same skill flags; there is no prompt arg.
+    assert.deepEqual(plan({ ...base, prompt: "/compact", skills: "none" }, {}), {
+      args: ["--mode", "rpc", "--no-session", "--model", "m", "--no-skills"],
+      stdin: "rpc", prompt: "/compact", effectiveModel: "m",
+    });
   });
 });
 
@@ -287,6 +362,28 @@ test("without persist-session runs keep upstream --no-session and allocate no se
   });
 });
 
+test("skills: args reach the spawned pi and show displays the job's skills", async () => {
+  await inEnv(async ({ dir, env }) => {
+    writeStub(env, "pi", sessionPi(), { log: "pi-args.log" });
+    await seedAndRun("skilljob", { skills: "path/a,path/b" }, env, dir);
+    const args = readStubLog(env, "pi-args.log").trim().split(/\s+/);
+    const idx = args.indexOf("--no-skills");
+    assert.ok(idx >= 0, "argv has --no-skills");
+    assert.deepEqual(args.slice(idx, idx + 5), ["--no-skills", "--skill", "path/a", "--skill", "path/b"]);
+
+    const shown = capture();
+    await cmdShow(["skilljob"], shown.io);
+    assert.match(shown.text(), /skills: path\/a,path\/b/);
+
+    // `none` also reaches the runner as a single --no-skills flag.
+    writeStub(env, "pi", sessionPi(), { log: "pi-args-none.log" });
+    await seedAndRun("skill-none", { skills: "none" }, env, dir);
+    const noneArgs = readStubLog(env, "pi-args-none.log").trim().split(/\s+/);
+    assert.ok(noneArgs.includes("--no-skills"));
+    assert.equal(noneArgs.includes("--skill"), false);
+  });
+});
+
 test("persist-session: retries get a per-attempt session (final record names the final run)", async () => {
   await inEnv(async ({ dir, env }) => {
     // First attempt creates its session then fails without a tool call, so it
@@ -400,7 +497,7 @@ test("delete removes the job's persistent session directory", async () => {
 
 // ─── tick_create tool ──────────────────────────────────────────────────
 
-test("tick_create schema exposes and dispatches thinking/tools/persistSession", async () => {
+test("tick_create schema exposes and dispatches thinking/tools/skills/persistSession", async () => {
   await inEnv(async ({ dataDir }) => {
     const ext = await import(`${pathToFileURL(new URL("../extensions/tick/index.ts", import.meta.url).pathname).href}?t=${Date.now()}`);
     const tools = new Map<string, any>();
@@ -415,17 +512,19 @@ test("tick_create schema exposes and dispatches thinking/tools/persistSession", 
     } as any;
     ext.default(fake);
     const tool = tools.get("tick_create")!;
-    for (const field of ["thinking", "tools", "persistSession"]) {
+    for (const field of ["thinking", "tools", "skills", "persistSession"]) {
       assert.ok(tool.parameters.properties[field], `schema has ${field}`);
     }
     const res = await tool.execute("c1", {
       jobId: "tc", prompt: "hi", cwd: "/tmp", scheduleKind: "interval",
-      scheduleValue: { minutes: 5 }, thinking: "high", tools: "read,bash", persistSession: true,
+      scheduleValue: { minutes: 5 }, thinking: "high", tools: "read,bash",
+      skills: " path/a, path/b ", persistSession: true,
     });
     assert.notEqual(res.isError, true);
     const job = JSON.parse(readFileSync(join(dataDir, "jobs.json"), "utf8")).jobs.find((j: any) => j.id === "tc");
     assert.equal(job.thinking, "high");
     assert.equal(job.tools, "read,bash");
+    assert.equal(job.skills, "path/a,path/b");
     assert.equal(job.persistSession, true);
 
     const bad = await tool.execute("c2", {
@@ -434,6 +533,13 @@ test("tick_create schema exposes and dispatches thinking/tools/persistSession", 
     });
     assert.equal(bad.isError, true);
     assert.match(bad.content[0].text, /thinking/);
+
+    const badSkills = await tool.execute("c3", {
+      jobId: "tc-bad-skills", prompt: "hi", cwd: "/tmp", scheduleKind: "interval",
+      scheduleValue: { minutes: 5 }, skills: "none,path/a",
+    });
+    assert.equal(badSkills.isError, true);
+    assert.match(badSkills.content[0].text, /skills/);
   });
 });
 
