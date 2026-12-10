@@ -589,7 +589,7 @@ test("extension: getArgumentCompletions returns subcommands for empty prefix", a
   assert.ok(values.includes("show"));
 });
 
-test("extension: getArgumentCompletions for /tick run <id> returns job ids from catalog", async () => {
+test("extension: getArgumentCompletions for /tick run <id> returns job ids (value keeps the subcommand)", async () => {
   await withCatalog([makeJob({ id: "alpha" }), makeJob({ id: "beta" })], async () => {
     const ext = await loadExtension();
     const fake = makeFakePi();
@@ -597,8 +597,21 @@ test("extension: getArgumentCompletions for /tick run <id> returns job ids from 
     const cmd = fake.commands.get("tick")!;
     const completions = await cmd.getArgumentCompletions!("run ");
     const values = completions!.map((c: any) => c.value);
-    assert.ok(values.includes("alpha"));
-    assert.ok(values.includes("beta"));
+    // Pi replaces the whole argument text with `value`, so it must include
+    // "run " or the subcommand would be erased.
+    assert.deepEqual(values, ["run alpha", "run beta"]);
+    assert.deepEqual(completions!.map((c: any) => c.label), ["alpha", "beta"]);
+  });
+});
+
+test("extension: getArgumentCompletions for /tick run <partial id> filters ids", async () => {
+  await withCatalog([makeJob({ id: "alpha" }), makeJob({ id: "beta" })], async () => {
+    const ext = await loadExtension();
+    const fake = makeFakePi();
+    ext.default(fake as any);
+    const cmd = fake.commands.get("tick")!;
+    const completions = await cmd.getArgumentCompletions!("run be");
+    assert.deepEqual(completions!.map((c: any) => c.value), ["run beta"]);
   });
 });
 
@@ -610,7 +623,7 @@ test("extension: getArgumentCompletions for /tick delete <id> returns job ids", 
     const cmd = fake.commands.get("tick")!;
     const completions = await cmd.getArgumentCompletions!("delete ");
     const values = completions!.map((c: any) => c.value);
-    assert.ok(values.includes("alpha"));
+    assert.deepEqual(values, ["delete alpha"]);
   });
 });
 
@@ -1027,7 +1040,7 @@ test("extension: completing a bare subcommand prefix (no trailing space) offers 
     const values = (await cmd.getArgumentCompletions!("run"))!.map((c: any) => c.value);
     assert.deepEqual(values, ["run"]);
     const withSpace = (await cmd.getArgumentCompletions!("run "))!.map((c: any) => c.value);
-    assert.deepEqual(withSpace, ["alpha"]);
+    assert.deepEqual(withSpace, ["run alpha"]);
   });
 });
 

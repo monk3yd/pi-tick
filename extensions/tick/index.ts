@@ -150,6 +150,25 @@ function resultNotice(res: CliResult, fallback: string): { text: string; level: 
   return { text: fallback, level: "info" };
 }
 
+// Flags accepted after the job id, per subcommand (mirrors parseFlags() in
+// bin/commands/*.mjs). Only used for completions; the handlers pass argv
+// straight through to the dispatcher.
+const TICK_ID_FLAGS: Record<TickSubcommand, readonly string[]> = {
+  list: [],
+  run: ["--manual", "--no-when"],
+  kill: ["--grace-ms"],
+  enable: [],
+  disable: [],
+  delete: [],
+  log: ["--limit", "--failed", "--since", "--all"],
+  show: ["--run", "--run-id", "--tail", "--raw", "--diff", "--no-meta"],
+  doctor: ["--fix", "--json"],
+};
+
+// Flags whose value is free-form (an id, a number, a duration). There is nothing
+// useful to suggest after them, so don't fall back to re-offering the flag list.
+const TICK_VALUE_FLAGS = new Set(["--run", "--run-id", "--tail", "--limit", "--since", "--grace-ms"]);
+
 async function getJobIds(pi: ExtensionAPI): Promise<string[]> {
   const res = await runCli(pi, ["list", "--json"]);
   if (res.code !== 0) return [];
@@ -201,27 +220,49 @@ export default function (pi: ExtensionAPI): void {
   pi.registerCommand("tick", {
     description: "Manage scheduled agent tasks: list, run <id>, kill <id>, enable <id>, disable <id>, delete <id>",
     getArgumentCompletions: async (prefix) => {
-      // /tick <prefix>
+      // `prefix` is EVERYTHING after `/tick ` and Pi's autocomplete REPLACES all
+      // of it with the selected `value` (CombinedAutocompleteProvider
+      // .applyCompletion: `beforePrefix + item.value + afterCursor`, where
+      // beforePrefix is the line minus the whole argument prefix). So each
+      // value must re-emit everything before the suggestion, e.g.
+      // "run alpha" — not just "alpha", which would erase "run ".
       const args = parseTickArgs(prefix);
-      // A bare subcommand still being typed (`run`, no trailing space) is
-      // completed as a subcommand, not as an id list.
-      const stillTypingSub = args.sub !== null && args.rest.length === 0 && !/\s$/.test(prefix);
-      if (args.sub === null || stillTypingSub) {
-        // Completing the subcommand itself.
-        const filtered = TICK_SUBCOMMANDS.filter((s) => s.startsWith(prefix.trim()));
+      const endsWithSpace = /\s$/.test(prefix);
+
+      // Still typing the subcommand itself (`r`, or `run` without a trailing
+      // space): complete the subcommand, not an id list.
+      if (args.sub === null || (args.rest.length === 0 && !endsWithSpace)) {
+        const typed = prefix.trim();
+        const filtered = TICK_SUBCOMMANDS.filter((s) => s.startsWith(typed));
         return filtered.length > 0
           ? filtered.map((s) => ({ value: s, label: s }))
           : null;
       }
-      // Subcommand given — complete based on its shape.
-      if (args.sub === "list") return [];
-      // run/delete/log/show <id>
-      const ids = await getJobIds(pi);
-      const lastToken = args.rest[args.rest.length - 1] ?? "";
-      const filtered = ids.filter((id) => id.startsWith(lastToken));
-      return filtered.length > 0
-        ? filtered.map((id) => ({ value: id, label: id }))
-        : null;
+
+      const sub = args.sub;
+      const rest = args.rest;
+      // The token being typed; "" when the user just opened a new token.
+      const partial = endsWithSpace ? "" : (rest[rest.length - 1] ?? "");
+      // Subcommand + already-typed arguments, re-emitted in every value.
+      const head = [sub, ...(endsWithSpace ? rest : rest.slice(0, -1))].join(" ");
+      const complete = (suggestion: string) => ({
+        value: `${head} ${suggestion}`,
+        label: suggestion,
+      });
+
+      // First argument: the job id (`run|kill|enable|disable|delete|log|show|doctor`).
+      if (rest.length === 0 || (!endsWithSpace && rest.length === 1 && !partial.startsWith("-"))) {
+        if (sub === "list") return [];
+        const ids = await getJobIds(pi);
+        const filtered = ids.filter((id) => id.startsWith(partial));
+        return filtered.length > 0 ? filtered.map(complete) : null;
+      }
+
+      // Later arguments: the subcommand's flags (`show <id> --run-id`).
+      const flags = TICK_ID_FLAGS[sub];
+      if (partial === "" && TICK_VALUE_FLAGS.has(rest[rest.length - 1])) return null;
+      const filtered = flags.filter((flag) => flag.startsWith(partial));
+      return filtered.length > 0 ? filtered.map(complete) : null;
     },
     handler: async (args, ctx) => {
       const parsed = parseTickArgs(args);
