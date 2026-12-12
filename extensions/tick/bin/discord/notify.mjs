@@ -224,6 +224,8 @@ export async function notifyRun(record, opts = {}) {
       cwd,
       jobId: record.jobId,
       runId: record.runId,
+      startedAt: record.startedAt,
+      finishedAt: record.finishedAt,
       artifactRoots: loaded.config.artifactRoots,
     });
   const links = opts.links !== undefined

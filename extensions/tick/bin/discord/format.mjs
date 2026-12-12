@@ -133,51 +133,146 @@ export function severityColor(severity) {
   return SEVERITY_COLORS[severity] ?? SEVERITY_COLORS.ok;
 }
 
-const REPORT_SKIP_NAMES = new Set(["readme.md", "log.md"]);
+const REPORT_SKIP_NAMES = new Set([
+  "readme.md", "readme.html",
+  "log.md", "log.html",
+  "index.md", "index.html",
+]);
+
+// Pass 2 looks for a report written by the run itself when its filename does
+// not carry the pi-tick run id: some jobs hand the write to a collector that
+// mints its own hash (`2026-12-12T0945-0baf517055a8.html`). The run record's
+// own timestamps bound the search, with a little slack for clock skew and for
+// files stamped just before the runner recorded `startedAt`.
+const REPORT_MTIME_SLACK_BEFORE_MS = 5_000;
+const REPORT_MTIME_SLACK_AFTER_MS = 60_000;
+const REPORT_DEFAULT_DURATION_MS = 300_000;
+
+function parseTimeMs(value) {
+  if (value == null || value === "") return null;
+  const ms = new Date(value).getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+
+// `[startMs - 5s, endMs + 60s]`, where a missing start is inferred as five
+// minutes before the finish and a missing finish defaults to now. Returns null
+// when neither timestamp is usable, which disables Pass 2 entirely.
+function reportTimeWindow({ startedAt, finishedAt } = {}) {
+  const start = parseTimeMs(startedAt);
+  const end = parseTimeMs(finishedAt);
+  if (start == null && end == null) return null;
+  const startMs = start ?? (end - REPORT_DEFAULT_DURATION_MS);
+  const endMs = end ?? Date.now();
+  return {
+    from: startMs - REPORT_MTIME_SLACK_BEFORE_MS,
+    to: endMs + REPORT_MTIME_SLACK_AFTER_MS,
+  };
+}
+
+function isSkippedReport(name) {
+  const lower = name.toLowerCase();
+  return REPORT_SKIP_NAMES.has(lower) || /-archive\.[^/]+$/.test(lower);
+}
+
+function listReportFiles(dir) {
+  let names;
+  try { names = readdirSync(dir); } catch { return []; }
+  const files = [];
+  for (const name of names) {
+    if (isSkippedReport(name)) continue;
+    const path = resolve(dir, name);
+    let st;
+    try { st = statSync(path); } catch { continue; }
+    if (!st.isFile()) continue;
+    files.push({ path, name, mtimeMs: st.mtimeMs });
+  }
+  return files;
+}
+
+function newestInWindow(files, ext, window) {
+  const suffix = `.${ext}`;
+  let best = null;
+  for (const file of files) {
+    if (!file.name.toLowerCase().endsWith(suffix)) continue;
+    if (file.mtimeMs < window.from || file.mtimeMs > window.to) continue;
+    if (!best || file.mtimeMs > best.mtimeMs) best = file;
+  }
+  return best;
+}
 
 // The report files a watchlist-style job writes next to its transcript:
 //   <cwd>/<artifactRoot>/<jobId>/*<runId>.md
 //   <cwd>/<artifactRoot>/<jobId>/*<runId>.html
-// Returns the newest match of each kind under the first root that has one.
+// Pass 1 returns the newest exact `*<runId>.<ext>` match under the first root
+// that has one, and always wins when present. Pass 2 (only when Pass 1 found
+// neither kind) falls back to the newest `.html`/`.md` whose mtime lands in
+// the run's own [startedAt, finishedAt] window, so collector-hashed filenames
+// are still linked while stale reports from earlier runs are never picked.
 // Missing files come back as null, never as an error: a run without a report
 // still gets its notification.
 export function discoverReportFiles({
   cwd,
   jobId,
   runId,
+  startedAt,
+  finishedAt,
   artifactRoots,
   roots,
 } = {}) {
   const empty = { mdPath: null, mdName: null, htmlPath: null, htmlName: null };
-  if (!cwd || !jobId || !runId) return empty;
+  if (!cwd || !jobId) return empty;
   const rootList = Array.isArray(artifactRoots)
     ? artifactRoots
     : Array.isArray(roots)
       ? roots
       : ["raw/crons"];
+
+  // Pass 1: exact run-id suffix.
+  if (runId) {
+    for (const root of rootList) {
+      if (typeof root !== "string" || root.length === 0) continue;
+      const dir = resolve(cwd, root, jobId);
+      const found = { ...empty };
+      const files = listReportFiles(dir);
+      for (const ext of ["md", "html"]) {
+        const suffix = `${runId}.${ext}`;
+        let best = null;
+        for (const file of files) {
+          if (!file.name.endsWith(suffix)) continue;
+          if (!best || file.mtimeMs > best.mtimeMs) best = file;
+        }
+        if (!best) continue;
+        if (ext === "md") { found.mdPath = best.path; found.mdName = best.name; }
+        else { found.htmlPath = best.path; found.htmlName = best.name; }
+      }
+      if (found.mdPath || found.htmlPath) return found;
+    }
+  }
+
+  // Pass 2: mtime-window fallback for collector-generated filenames.
+  const window = reportTimeWindow({ startedAt, finishedAt });
+  if (!window) return empty;
   for (const root of rootList) {
     if (typeof root !== "string" || root.length === 0) continue;
     const dir = resolve(cwd, root, jobId);
-    let names;
-    try { names = readdirSync(dir); } catch { continue; }
-    const found = { ...empty };
-    for (const ext of ["md", "html"]) {
-      const suffix = `${runId}.${ext}`;
-      let best = null;
-      for (const name of names) {
-        if (!name.endsWith(suffix)) continue;
-        if (REPORT_SKIP_NAMES.has(name.toLowerCase())) continue;
-        const path = resolve(dir, name);
-        let st;
-        try { st = statSync(path); } catch { continue; }
-        if (!st.isFile()) continue;
-        if (!best || st.mtimeMs > best.mtimeMs) best = { path, name, mtimeMs: st.mtimeMs };
-      }
-      if (!best) continue;
-      if (ext === "md") { found.mdPath = best.path; found.mdName = best.name; }
-      else { found.htmlPath = best.path; found.htmlName = best.name; }
+    const files = listReportFiles(dir);
+    const html = newestInWindow(files, "html", window);
+    let md = null;
+    if (html) {
+      // Pair the markdown that shares the HTML's basename, if the run wrote both.
+      const stem = html.name.slice(0, -"html".length);
+      md = files.find((f) => f.name === `${stem}md`
+        && f.mtimeMs >= window.from && f.mtimeMs <= window.to) ?? null;
     }
-    if (found.mdPath || found.htmlPath) return found;
+    if (!md) md = newestInWindow(files, "md", window);
+    if (html || md) {
+      return {
+        mdPath: md?.path ?? null,
+        mdName: md?.name ?? null,
+        htmlPath: html?.path ?? null,
+        htmlName: html?.name ?? null,
+      };
+    }
   }
   return empty;
 }

@@ -13,6 +13,7 @@ import {
 	mkdirSync,
 	existsSync,
 	statSync,
+	utimesSync,
 } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -353,6 +354,140 @@ test("discoverReportFiles finds the run's .md and .html and skips README/LOG", a
 			empty,
 		);
 		assert.deepEqual(discoverReportFiles({ cwd: dir, runId: "run9" }), empty);
+	});
+});
+
+test("discoverReportFiles: exact runId match wins over a newer file", async () => {
+	await withTempDir(async (dir) => {
+		const jobDir = join(dir, "raw", "crons", "watchlist");
+		mkdirSync(jobDir, { recursive: true });
+		writeFileSync(join(jobDir, "2026-12-12T0945-run9.html"), "<html>mine</html>");
+		// A newer collector-hash report exists, but the exact runId must win.
+		writeFileSync(
+			join(jobDir, "2026-12-12T1000-0baf517055a8.html"),
+			"<html>newer</html>",
+		);
+		const now = Date.now();
+		utimesSync(join(jobDir, "2026-12-12T0945-run9.html"), now - 60_000, now - 60_000);
+		utimesSync(
+			join(jobDir, "2026-12-12T1000-0baf517055a8.html"),
+			now,
+			now,
+		);
+
+		const found = discoverReportFiles({
+			cwd: dir,
+			jobId: "watchlist",
+			runId: "run9",
+			startedAt: new Date(now - 120_000).toISOString(),
+			finishedAt: new Date(now - 30_000).toISOString(),
+			artifactRoots: ["raw/crons"],
+		});
+		assert.equal(found.htmlName, "2026-12-12T0945-run9.html");
+		assert.equal(found.htmlPath, join(jobDir, "2026-12-12T0945-run9.html"));
+	});
+});
+
+test("discoverReportFiles: collector-hash filename found via mtime window", async () => {
+	await withTempDir(async (dir) => {
+		const jobDir = join(dir, "raw", "crons", "tech-watchlist");
+		mkdirSync(jobDir, { recursive: true });
+		const startedAt = "2026-12-12T08:45:00.248Z";
+		const finishedAt = "2026-12-12T08:46:47.480Z";
+		const html = join(jobDir, "2026-12-12T0945-0baf517055a8.html");
+		const md = join(jobDir, "2026-12-12T0945-0baf517055a8.md");
+		writeFileSync(html, "<html>dash</html>");
+		writeFileSync(md, "# report");
+		// Written inside [startedAt, finishedAt], one second before the finish.
+		const at = new Date("2026-12-12T08:46:46.000Z");
+		utimesSync(html, at, at);
+		utimesSync(md, at, at);
+
+		const found = discoverReportFiles({
+			cwd: dir,
+			jobId: "tech-watchlist",
+			runId: "7d967f20", // pi-tick's own run id does not appear in the name
+			startedAt,
+			finishedAt,
+			artifactRoots: ["raw/crons"],
+		});
+		assert.equal(found.htmlName, "2026-12-12T0945-0baf517055a8.html");
+		assert.equal(found.htmlPath, html);
+		assert.equal(found.mdName, "2026-12-12T0945-0baf517055a8.md");
+		assert.equal(found.mdPath, md);
+	});
+});
+
+test("discoverReportFiles: stale file before startedAt is not picked", async () => {
+	await withTempDir(async (dir) => {
+		const jobDir = join(dir, "raw", "crons", "tech-watchlist");
+		mkdirSync(jobDir, { recursive: true });
+		const stale = join(jobDir, "2026-12-11T0945-1adbb0fc0031.html");
+		writeFileSync(stale, "<html>yesterday</html>");
+		// Well before this run's startedAt (minus the 5s slack).
+		const old = new Date("2026-12-11T08:45:00.000Z");
+		utimesSync(stale, old, old);
+
+		const found = discoverReportFiles({
+			cwd: dir,
+			jobId: "tech-watchlist",
+			runId: "7d967f20",
+			startedAt: "2026-12-12T08:45:00.248Z",
+			finishedAt: "2026-12-12T08:46:47.480Z",
+			artifactRoots: ["raw/crons"],
+		});
+		assert.equal(found.htmlPath, null);
+		assert.equal(found.htmlName, null);
+		assert.equal(found.mdPath, null);
+	});
+});
+
+test("discoverReportFiles: README/LOG touched during the run are never picked", async () => {
+	await withTempDir(async (dir) => {
+		const jobDir = join(dir, "raw", "crons", "tech-watchlist");
+		mkdirSync(jobDir, { recursive: true });
+		const startedAt = "2026-12-12T08:45:00.248Z";
+		const finishedAt = "2026-12-12T08:46:47.480Z";
+		const at = new Date("2026-12-12T08:46:00.000Z");
+		for (const name of ["README.html", "LOG.html", "README.md", "LOG.md"]) {
+			const p = join(jobDir, name);
+			writeFileSync(p, "not the report");
+			utimesSync(p, at, at);
+		}
+
+		// Only README/LOG in the window: nothing is picked.
+		const empty = discoverReportFiles({
+			cwd: dir,
+			jobId: "tech-watchlist",
+			runId: "7d967f20",
+			startedAt,
+			finishedAt,
+			artifactRoots: ["raw/crons"],
+		});
+		assert.deepEqual(empty, {
+			mdPath: null,
+			mdName: null,
+			htmlPath: null,
+			htmlName: null,
+		});
+
+		// A real report in the window is picked, never README/LOG (even if newer).
+		const report = join(jobDir, "2026-12-12T0945-0baf517055a8.html");
+		writeFileSync(report, "<html>real</html>");
+		utimesSync(report, new Date("2026-12-12T08:46:10.000Z"), new Date("2026-12-12T08:46:10.000Z"));
+		const later = new Date("2026-12-12T08:46:40.000Z");
+		utimesSync(join(jobDir, "README.html"), later, later);
+		utimesSync(join(jobDir, "LOG.html"), later, later);
+
+		const found = discoverReportFiles({
+			cwd: dir,
+			jobId: "tech-watchlist",
+			runId: "7d967f20",
+			startedAt,
+			finishedAt,
+			artifactRoots: ["raw/crons"],
+		});
+		assert.equal(found.htmlName, "2026-12-12T0945-0baf517055a8.html");
 	});
 });
 
