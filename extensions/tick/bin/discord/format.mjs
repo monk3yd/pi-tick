@@ -9,6 +9,10 @@
 //   discoverArtifact(...)    the same .html file, size-capped (<=8 MiB)
 //   buildReportLinks(...)    reportBaseUrl -> clickable .md/.html URLs
 //
+// The embed shows exactly ONE report link: the HTML dashboard when the job
+// published one, otherwise the markdown report (Markdown is reserved for the
+// wiki, so the .md URL never appears next to a published dashboard).
+//
 // The transcript reader mirrors transcript-view.mjs's `message_end` walk
 // (each event carries the complete final content of its turn) but keeps only
 // the final assistant text: the embed has no room for thinking or tool calls.
@@ -180,6 +184,8 @@ export function discoverReportFiles({
 
 // `${base}/${jobId}/${name}`, URL-encoded so spaces and unicode survive. A
 // missing base or name yields null (the caller simply omits that link).
+// Both URLs are always returned; buildEmbed() decides which single one the
+// embed shows (HTML wins, MD is the fallback).
 export function buildReportLinks(reportBaseUrl, jobId, { mdName, htmlName } = {}) {
   const base = String(reportBaseUrl ?? "").trim().replace(/\/+$/, "");
   if (!base || jobId == null || String(jobId).length === 0) {
@@ -285,15 +291,20 @@ export function buildEmbed(record, ctx = {}) {
   const job = ctx.job ?? null;
   const mdUrl = ctx.links?.mdUrl ?? null;
   const htmlUrl = ctx.links?.htmlUrl ?? null;
-  const hasLinks = Boolean(mdUrl || htmlUrl);
+  // A published HTML dashboard is the only report link: the .md stays a wiki
+  // source, never a second button. Without HTML (renderer failed, legacy run)
+  // the .md link is the fallback so notifications keep pointing somewhere.
+  const reportLine = htmlUrl
+    ? `📊 [Abrir reporte](${htmlUrl})`
+    : mdUrl
+      ? `📄 [Ver reporte](${mdUrl})`
+      : null;
+  const hasLinks = Boolean(reportLine);
   const descriptionMax = hasLinks ? EMBED_DESCRIPTION_LINKED_MAX : EMBED_DESCRIPTION_MAX;
 
   let description;
   if (hasLinks) {
-    const linkLines = [];
-    if (htmlUrl) linkLines.push(`📊 [Abrir dashboard HTML](${htmlUrl})`);
-    if (mdUrl) linkLines.push(`📄 [Ver reporte](${mdUrl})`);
-    description = linkLines.join("\n");
+    description = reportLine;
   } else {
     description = prepareDescription(summary, descriptionMax);
     if (!description) description = "(no assistant output)";
@@ -333,7 +344,7 @@ export function buildEmbed(record, ctx = {}) {
     fields,
     footer: { text: footer },
   };
-  // Clicking the embed title opens the report: HTML dashboard first, then MD.
+  // Clicking the embed title opens the same single report as the link.
   if (hasLinks) embed.url = htmlUrl || mdUrl;
   if (record?.finishedAt || record?.startedAt) {
     embed.timestamp = new Date(record.finishedAt || record.startedAt).toISOString();

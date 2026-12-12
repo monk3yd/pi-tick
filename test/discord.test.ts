@@ -621,26 +621,31 @@ test("buildEmbed links the report, sets embed.url and keeps the description scan
 	const embed = buildEmbed(record, { summary: raw, links });
 
 	assert.equal(embed.url, links.htmlUrl);
+	// Both files exist -> the HTML dashboard is the ONLY report link shown.
 	assert.match(
 		embed.description,
-		/\[Abrir dashboard HTML\]\(https:\/\/reports\.example\.com\/job1\/dash-run1\.html\)/,
+		/\[Abrir reporte\]\(https:\/\/reports\.example\.com\/job1\/dash-run1\.html\)/,
 	);
-	assert.match(
-		embed.description,
-		/\[Ver reporte\]\(https:\/\/reports\.example\.com\/job1\/report-run1\.md\)/,
-	);
+	assert.doesNotMatch(embed.description, /\.md/, "no second .md link next to the dashboard");
+	assert.doesNotMatch(embed.description, /report-run1/);
+	assert.equal(embed.description.match(/https?:\/\//g)?.length, 1, "exactly one URL");
 	assert.doesNotMatch(embed.description, /mermaid/);
 	assert.doesNotMatch(embed.description, /^\s*\|/m);
 	assert.doesNotMatch(embed.description, /xxxxx/);
 
-	// With only an MD report the title still links somewhere sensible.
+	// With only an MD report (no HTML renderer / legacy run) the embed falls
+	// back to the .md link instead of dropping the report entirely.
 	const mdOnly = buildEmbed(record, {
 		summary: "short",
 		links: { mdUrl: links.mdUrl, htmlUrl: null },
 	});
 	assert.equal(mdOnly.url, links.mdUrl);
-	assert.match(mdOnly.description, /\[Ver reporte\]/);
+	assert.match(
+		mdOnly.description,
+		/\[Ver reporte\]\(https:\/\/reports\.example\.com\/job1\/report-run1\.md\)/,
+	);
 	assert.doesNotMatch(mdOnly.description, /HTML/);
+	assert.equal(mdOnly.description.match(/https?:\/\//g)?.length, 1, "exactly one URL");
 
 	// No links keeps the old shape (5 fields, no url).
 	const plain = buildEmbed(record, { summary: "short" });
@@ -692,8 +697,55 @@ test("notifyRun with reportBaseUrl posts clickable links and zero .html attachme
 			embed.url,
 			"https://reports.example.com/aws-watchlist/dash-run2.html",
 		);
-		assert.match(embed.description, /report-run2\.md/);
 		assert.match(embed.description, /dash-run2\.html/);
+		assert.doesNotMatch(
+			embed.description,
+			/report-run2\.md/,
+			"the .md URL is not shown when the HTML dashboard exists",
+		);
+	});
+});
+
+test("notifyRun with reportBaseUrl falls back to the .md link when no HTML exists", async () => {
+	await withTempDir(async (dir) => {
+		const jobDir = join(dir, "raw", "crons", "aws-watchlist");
+		mkdirSync(jobDir, { recursive: true });
+		writeFileSync(join(jobDir, "report-run3.md"), "# report\n\nAll good");
+
+		const { calls, fetchFn } = mockDiscord();
+		const code = await notifyRun(
+			{
+				jobId: "aws-watchlist",
+				runId: "run3",
+				exitCode: 0,
+				reason: "exit_code",
+				startedAt: "2026-01-01T10:00:00.000Z",
+				finishedAt: "2026-01-01T10:00:01.000Z",
+				cwd: dir,
+			},
+			{
+				dataDir: dir,
+				config: {
+					...DISCORD_CONFIG_TEMPLATE,
+					defaultChannelId: "111",
+					reportBaseUrl: "https://reports.example.com",
+					artifactRoots: ["raw/crons"],
+				},
+				botToken: "tok",
+				fetchFn,
+				stdout: quiet,
+				stderr: quiet,
+			},
+		);
+		assert.equal(code, 0);
+		const payload = JSON.parse(calls[0].init.body);
+		const embed = payload.embeds[0];
+		assert.equal(
+			embed.url,
+			"https://reports.example.com/aws-watchlist/report-run3.md",
+		);
+		assert.match(embed.description, /report-run3\.md/);
+		assert.doesNotMatch(embed.description, /Abrir reporte/);
 	});
 });
 
