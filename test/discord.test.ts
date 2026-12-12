@@ -382,18 +382,17 @@ test("buildEmbed links the report, sets embed.url and keeps the description scan
   const embed = buildEmbed(record, { summary: raw, links });
 
   assert.equal(embed.url, links.htmlUrl);
-  const linksField = embed.fields.find((f: any) => f.name === "Links");
-  assert.ok(linksField, "Links field present");
-  assert.match(linksField.value, /\[Ver reporte \(MD\)\]\(https:\/\/reports\.example\.com\/job1\/report-run1\.md\)/);
-  assert.match(linksField.value, /\[Abrir dashboard HTML\]\(https:\/\/reports\.example\.com\/job1\/dash-run1\.html\)/);
-  assert.ok(embed.description.length <= 1800, `description is ${embed.description.length} chars`);
+  assert.match(embed.description, /\[Abrir dashboard HTML\]\(https:\/\/reports\.example\.com\/job1\/dash-run1\.html\)/);
+  assert.match(embed.description, /\[Ver reporte\]\(https:\/\/reports\.example\.com\/job1\/report-run1\.md\)/);
   assert.doesNotMatch(embed.description, /mermaid/);
   assert.doesNotMatch(embed.description, /^\s*\|/m);
+  assert.doesNotMatch(embed.description, /xxxxx/);
 
   // With only an MD report the title still links somewhere sensible.
   const mdOnly = buildEmbed(record, { summary: "short", links: { mdUrl: links.mdUrl, htmlUrl: null } });
   assert.equal(mdOnly.url, links.mdUrl);
-  assert.doesNotMatch(mdOnly.fields.find((f: any) => f.name === "Links").value, /HTML/);
+  assert.match(mdOnly.description, /\[Ver reporte\]/);
+  assert.doesNotMatch(mdOnly.description, /HTML/);
 
   // No links keeps the old shape (5 fields, no url).
   const plain = buildEmbed(record, { summary: "short" });
@@ -434,10 +433,8 @@ test("notifyRun with reportBaseUrl posts clickable links and zero .html attachme
     const payload = JSON.parse(calls[0].init.body);
     const embed = payload.embeds[0];
     assert.equal(embed.url, "https://reports.example.com/aws-watchlist/dash-run2.html");
-    const links = embed.fields.find((f: any) => f.name === "Links");
-    assert.ok(links);
-    assert.match(links.value, /report-run2\.md/);
-    assert.match(links.value, /dash-run2\.html/);
+    assert.match(embed.description, /report-run2\.md/);
+    assert.match(embed.description, /dash-run2\.html/);
   });
 });
 

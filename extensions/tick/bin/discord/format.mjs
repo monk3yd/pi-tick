@@ -288,8 +288,16 @@ export function buildEmbed(record, ctx = {}) {
   const hasLinks = Boolean(mdUrl || htmlUrl);
   const descriptionMax = hasLinks ? EMBED_DESCRIPTION_LINKED_MAX : EMBED_DESCRIPTION_MAX;
 
-  let description = prepareDescription(summary, descriptionMax);
-  if (!description) description = hasLinks ? "(see the linked report)" : "(no assistant output)";
+  let description;
+  if (hasLinks) {
+    const linkLines = [];
+    if (htmlUrl) linkLines.push(`📊 [Abrir dashboard HTML](${htmlUrl})`);
+    if (mdUrl) linkLines.push(`📄 [Ver reporte](${mdUrl})`);
+    description = linkLines.join("\n");
+  } else {
+    description = prepareDescription(summary, descriptionMax);
+    if (!description) description = "(no assistant output)";
+  }
   const error = String(record?.error ?? "").trim();
   if (error && !description.toLowerCase().includes(error.toLowerCase())) {
     description = `**Error:** ${error}\n\n${description}`;
@@ -312,12 +320,6 @@ export function buildEmbed(record, ctx = {}) {
     value: record?.sessionPath ? "persisted (follow-ups enabled)" : "none",
     inline: true,
   });
-  if (hasLinks) {
-    const parts = [];
-    if (mdUrl) parts.push(`[Ver reporte (MD)](${mdUrl})`);
-    if (htmlUrl) parts.push(`[Abrir dashboard HTML](${htmlUrl})`);
-    fields.push({ name: "Links", value: truncate(parts.join(" · "), EMBED_FIELD_MAX), inline: false });
-  }
 
   const footer = ctx.artifact
     ? "pi-tick · dashboard attached below"
