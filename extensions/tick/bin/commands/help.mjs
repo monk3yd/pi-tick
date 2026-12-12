@@ -36,6 +36,7 @@ Usage:
   pi-tick show <id> --diff [--run-id <id>]   (diff of an isolated run's branch)
   pi-tick config <set|get|unset> <key> [value]   (keys: default-model, worktree-dir)
   pi-tick doctor [id] [--fix] [--json]
+  pi-tick discord <init|test [jobId]|notify|bot|install|uninstall|status>
   pi-tick help
 
 Interval offsets (--offset-minutes) need whole minutes smaller than the
@@ -101,6 +102,15 @@ while waiting; "kill" cancels the wait.
                         # path gone (e.g. after an nvm/mise upgrade), missed
                         # fires, failing last run. Exits 1 if any need attention.
   pi-tick doctor --fix  # re-register repairable jobs with fresh node/pi paths
+
+Discord: \`pi-tick discord init\` writes ~/.pi/agent/tick/discord.json (0600)
+and prints the setup steps. Notify on completion by adding
+--on-complete ~/.pi/agent/tick/pi-tick-discord-notify to a job; each run's
+embed (plus its .html dashboard, if any) is posted to
+jobChannels[jobId] || defaultChannelId and a thread is created for replies.
+\`pi-tick discord bot\` runs the Gateway daemon for 2-way follow-ups (read-only,
+against the run's --persist-session session); \`install\` makes it a
+systemd --user service. \`pi-tick discord help\` prints the Discord setup details.
 
   pi-tick kill <id>  # terminate a running job and everything it spawned;
                      # sends SIGTERM, then SIGKILL after the grace period

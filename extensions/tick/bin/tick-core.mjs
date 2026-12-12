@@ -25,6 +25,7 @@ import { cmdLog } from "./commands/log.mjs";
 import { cmdTranscripts } from "./commands/transcripts.mjs";
 import { cmdShow } from "./commands/show.mjs";
 import { cmdDoctor } from "./commands/doctor.mjs";
+import { cmdDiscord } from "./commands/discord.mjs";
 
 // name → handler, plus any aliases. Each handler is `(argv, io) => exitCode`.
 const COMMANDS = {
@@ -43,6 +44,7 @@ const COMMANDS = {
   show: cmdShow,
   config: cmdConfig,
   doctor: cmdDoctor,
+  discord: cmdDiscord,
 };
 
 async function dispatch(argv, { stdout, stderr }) {
