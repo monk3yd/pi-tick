@@ -7,917 +7,1340 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, readFileSync, mkdirSync, existsSync, statSync } from "node:fs";
+import {
+	writeFileSync,
+	readFileSync,
+	mkdirSync,
+	existsSync,
+	statSync,
+} from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 
 import { withTempDir } from "./_helpers.ts";
 import {
-  chunkMessage,
-  loadThreads,
-  resolveChannelId,
-  DISCORD_THREADS_MAX,
-  DISCORD_CONFIG_TEMPLATE,
-  discordConfigPath,
+	chunkMessage,
+	loadThreads,
+	resolveChannelId,
+	DISCORD_THREADS_MAX,
+	DISCORD_CONFIG_TEMPLATE,
+	discordConfigPath,
 } from "../extensions/tick/bin/discord/config.mjs";
 import {
-  inferSeverity,
-  severityColor,
-  SEVERITY_COLORS,
-  extractSummary,
-  extractAssistantSummary,
-  discoverArtifact,
-  discoverReportFiles,
-  buildReportLinks,
-  threadName,
-  buildEmbed,
+	inferSeverity,
+	severityColor,
+	SEVERITY_COLORS,
+	extractSummary,
+	extractAssistantSummary,
+	discoverArtifact,
+	discoverReportFiles,
+	buildReportLinks,
+	threadName,
+	buildEmbed,
 } from "../extensions/tick/bin/discord/format.mjs";
 import { createDiscordApi } from "../extensions/tick/bin/discord/api.mjs";
 import { notifyRun } from "../extensions/tick/bin/discord/notify.mjs";
 import {
-  handleMessageCreate,
-  buildFollowupPrompt,
-  READ_ONLY_GUARDRAIL,
-  DISCORD_INTENTS,
+	handleMessageCreate,
+	buildFollowupPrompt,
+	READ_ONLY_GUARDRAIL,
+	DISCORD_INTENTS,
 } from "../extensions/tick/bin/discord/bot.mjs";
-import { renderDiscordService, discordServicePath } from "../extensions/tick/bin/discord/systemd.mjs";
+import {
+	renderDiscordService,
+	discordServicePath,
+} from "../extensions/tick/bin/discord/systemd.mjs";
 import { cmdDiscord } from "../extensions/tick/bin/commands/discord.mjs";
 import { installBundle } from "../extensions/tick/install-bundle.mjs";
 
-const quiet = { write() { return true; } };
+const quiet = {
+	write() {
+		return true;
+	},
+};
 const capture = () => {
-  const out: string[] = [];
-  return { stream: { write(s: string) { out.push(s); return true; } } as any, text: () => out.join("") };
+	const out: string[] = [];
+	return {
+		stream: {
+			write(s: string) {
+				out.push(s);
+				return true;
+			},
+		} as any,
+		text: () => out.join(""),
+	};
 };
 
 // ─── config / chunking ──────────────────────────────────────────────────
 
 test("chunkMessage leaves short text alone and splits long text under the limit", () => {
-  assert.deepEqual(chunkMessage("hello"), ["hello"]);
-  assert.deepEqual(chunkMessage(""), [""]);
-  const long = "a".repeat(5000);
-  const chunks = chunkMessage(long);
-  assert.ok(chunks.length >= 3);
-  assert.equal(chunks.join(""), long);
-  for (const c of chunks) assert.ok(c.length <= 1950, `chunk is ${c.length} chars`);
-  assert.deepEqual(chunkMessage("x", 10), ["x"]);
+	assert.deepEqual(chunkMessage("hello"), ["hello"]);
+	assert.deepEqual(chunkMessage(""), [""]);
+	const long = "a".repeat(5000);
+	const chunks = chunkMessage(long);
+	assert.ok(chunks.length >= 3);
+	assert.equal(chunks.join(""), long);
+	for (const c of chunks)
+		assert.ok(c.length <= 1950, `chunk is ${c.length} chars`);
+	assert.deepEqual(chunkMessage("x", 10), ["x"]);
 });
 
 test("chunkMessage splits on newlines and keeps fenced blocks self-contained", () => {
-  const body = ["intro", "```js", ...Array.from({ length: 400 }, (_, i) => `line ${i}`), "```", "outro"].join("\n");
-  const chunks = chunkMessage(body);
-  assert.ok(chunks.length > 1);
-  for (const c of chunks) {
-    assert.ok(c.length <= 1950);
-    const fences = (c.match(/^```/gm) || []).length;
-    assert.equal(fences % 2, 0, `unbalanced fence in chunk:\n${c.slice(0, 40)}`);
-  }
-  assert.match(chunks[0], /^intro\n```js/);
-  assert.match(chunks[chunks.length - 1], /outro$/);
+	const body = [
+		"intro",
+		"```js",
+		...Array.from({ length: 400 }, (_, i) => `line ${i}`),
+		"```",
+		"outro",
+	].join("\n");
+	const chunks = chunkMessage(body);
+	assert.ok(chunks.length > 1);
+	for (const c of chunks) {
+		assert.ok(c.length <= 1950);
+		const fences = (c.match(/^```/gm) || []).length;
+		assert.equal(
+			fences % 2,
+			0,
+			`unbalanced fence in chunk:\n${c.slice(0, 40)}`,
+		);
+	}
+	assert.match(chunks[0], /^intro\n```js/);
+	assert.match(chunks[chunks.length - 1], /outro$/);
 });
 
 test("resolveChannelId prefers the per-job channel and falls back to the default", () => {
-  const config = { defaultChannelId: "222", jobChannels: { nightly: "111" } };
-  assert.equal(resolveChannelId(config, "nightly"), "111");
-  assert.equal(resolveChannelId(config, "other"), "222");
-  assert.equal(resolveChannelId({ jobChannels: {} }, "x"), null);
-  assert.equal(resolveChannelId({ defaultChannelId: "  " }, "x"), null);
+	const config = { defaultChannelId: "222", jobChannels: { nightly: "111" } };
+	assert.equal(resolveChannelId(config, "nightly"), "111");
+	assert.equal(resolveChannelId(config, "other"), "222");
+	assert.equal(resolveChannelId({ jobChannels: {} }, "x"), null);
+	assert.equal(resolveChannelId({ defaultChannelId: "  " }, "x"), null);
 });
 
 // ─── summary / severity / artifacts ─────────────────────────────────────
 
 test("extractAssistantSummary returns the last assistant text from a pi JSONL transcript", async () => {
-  await withTempDir(async (dir) => {
-    const path = join(dir, "run.jsonl");
-    writeFileSync(path, [
-      JSON.stringify({ type: "message_end", message: { role: "user", content: [{ type: "text", text: "prompt" }] } }),
-      JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: "first answer" }] } }),
-      JSON.stringify({ type: "message_end", message: { role: "tool", content: [{ type: "text", text: "tool out" }] } }),
-      JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "final answer" }] } }),
-    ].join("\n") + "\n");
-    assert.equal(extractAssistantSummary(path), "final answer");
-    assert.equal(extractSummary({ transcriptPath: path, finalTextPreview: "preview" }), "final answer");
-    assert.equal(extractSummary({ finalTextPreview: "preview" }), "preview");
-    assert.equal(extractAssistantSummary(join(dir, "missing.jsonl")), "");
-  });
+	await withTempDir(async (dir) => {
+		const path = join(dir, "run.jsonl");
+		writeFileSync(
+			path,
+			[
+				JSON.stringify({
+					type: "message_end",
+					message: {
+						role: "user",
+						content: [{ type: "text", text: "prompt" }],
+					},
+				}),
+				JSON.stringify({
+					type: "message_end",
+					message: {
+						role: "assistant",
+						content: [
+							{ type: "thinking", thinking: "hmm" },
+							{ type: "text", text: "first answer" },
+						],
+					},
+				}),
+				JSON.stringify({
+					type: "message_end",
+					message: {
+						role: "tool",
+						content: [{ type: "text", text: "tool out" }],
+					},
+				}),
+				JSON.stringify({
+					type: "message_end",
+					message: {
+						role: "assistant",
+						content: [{ type: "text", text: "final answer" }],
+					},
+				}),
+			].join("\n") + "\n",
+		);
+		assert.equal(extractAssistantSummary(path), "final answer");
+		assert.equal(
+			extractSummary({ transcriptPath: path, finalTextPreview: "preview" }),
+			"final answer",
+		);
+		assert.equal(extractSummary({ finalTextPreview: "preview" }), "preview");
+		assert.equal(extractAssistantSummary(join(dir, "missing.jsonl")), "");
+	});
 });
 
 test("extractAssistantSummary falls back to streamed text when the turn never closed", async () => {
-  await withTempDir(async (dir) => {
-    const path = join(dir, "cut.jsonl");
-    writeFileSync(path, [
-      JSON.stringify({ type: "message_start", message: { role: "assistant", content: [] } }),
-      JSON.stringify({ type: "content_block_delta", delta: { text: "half an " } }),
-      JSON.stringify({ type: "content_block_delta", delta: { text: "answer" } }),
-    ].join("\n") + "\n");
-    assert.equal(extractAssistantSummary(path), "half an answer");
-  });
+	await withTempDir(async (dir) => {
+		const path = join(dir, "cut.jsonl");
+		writeFileSync(
+			path,
+			[
+				JSON.stringify({
+					type: "message_start",
+					message: { role: "assistant", content: [] },
+				}),
+				JSON.stringify({
+					type: "content_block_delta",
+					delta: { text: "half an " },
+				}),
+				JSON.stringify({
+					type: "content_block_delta",
+					delta: { text: "answer" },
+				}),
+			].join("\n") + "\n",
+		);
+		assert.equal(extractAssistantSummary(path), "half an answer");
+	});
 });
 
 test("inferSeverity uses exit code, reason and summary markers", () => {
-  assert.equal(inferSeverity({ exitCode: 0, reason: "exit_code" }, "all good"), "ok");
-  assert.equal(inferSeverity({ exitCode: 1, reason: "exit_code" }, "boom"), "error");
-  assert.equal(inferSeverity({ exitCode: 0, reason: "timeout" }, ""), "error");
-  assert.equal(inferSeverity({ exitCode: 0, reason: "exit_code" }, "CRITICAL: disk full"), "error");
-  assert.equal(inferSeverity({ exitCode: 0, reason: "exit_code" }, "STOP-THE-LINE: deploy failed"), "error");
-  assert.equal(inferSeverity({ exitCode: 0, reason: "exit_code" }, "ERROR while fetching"), "error");
-  assert.equal(inferSeverity({ exitCode: 0, reason: "exit_code" }, "WARN: slow response"), "warn");
-  assert.equal(inferSeverity({ exitCode: 0, reason: "exit_code" }, "3 findings"), "warn");
-  assert.equal(inferSeverity({ exitCode: 0, reason: "exit_code" }, "0 findings"), "ok");
-  assert.equal(severityColor("error"), SEVERITY_COLORS.error);
-  assert.equal(severityColor("warn"), SEVERITY_COLORS.warn);
-  assert.equal(severityColor("ok"), SEVERITY_COLORS.ok);
+	assert.equal(
+		inferSeverity({ exitCode: 0, reason: "exit_code" }, "all good"),
+		"ok",
+	);
+	assert.equal(
+		inferSeverity({ exitCode: 1, reason: "exit_code" }, "boom"),
+		"error",
+	);
+	assert.equal(inferSeverity({ exitCode: 0, reason: "timeout" }, ""), "error");
+	assert.equal(
+		inferSeverity({ exitCode: 0, reason: "exit_code" }, "CRITICAL: disk full"),
+		"error",
+	);
+	assert.equal(
+		inferSeverity(
+			{ exitCode: 0, reason: "exit_code" },
+			"STOP-THE-LINE: deploy failed",
+		),
+		"error",
+	);
+	assert.equal(
+		inferSeverity({ exitCode: 0, reason: "exit_code" }, "ERROR while fetching"),
+		"error",
+	);
+	assert.equal(
+		inferSeverity({ exitCode: 0, reason: "exit_code" }, "WARN: slow response"),
+		"warn",
+	);
+	assert.equal(
+		inferSeverity({ exitCode: 0, reason: "exit_code" }, "3 findings"),
+		"warn",
+	);
+	assert.equal(
+		inferSeverity({ exitCode: 0, reason: "exit_code" }, "0 findings"),
+		"ok",
+	);
+	assert.equal(severityColor("error"), SEVERITY_COLORS.error);
+	assert.equal(severityColor("warn"), SEVERITY_COLORS.warn);
+	assert.equal(severityColor("ok"), SEVERITY_COLORS.ok);
 });
 
 test("buildEmbed caps the description and thread names at Discord limits", () => {
-  const record = {
-    jobId: "job1", runId: "r1", exitCode: 0, reason: "exit_code",
-    startedAt: "2026-01-01T10:00:00.000Z", finishedAt: "2026-01-01T10:01:05.000Z",
-    sessionPath: "/tmp/s.jsonl",
-  };
-  const embed = buildEmbed(record, { job: { schedule: { kind: "daily", value: { time: "09:00" } } }, summary: "x".repeat(9000) });
-  assert.equal(embed.color, SEVERITY_COLORS.ok);
-  assert.ok(embed.description.length <= 3800);
-  assert.equal(embed.fields.length, 5);
-  assert.equal(embed.fields[0].name, "Status");
-  assert.match(embed.fields[1].value, /1m 5s/);
-  assert.match(embed.fields[4].value, /persisted/);
-  assert.ok(threadName(record).length <= 100);
+	const record = {
+		jobId: "job1",
+		runId: "r1",
+		exitCode: 0,
+		reason: "exit_code",
+		startedAt: "2026-01-01T10:00:00.000Z",
+		finishedAt: "2026-01-01T10:01:05.000Z",
+		sessionPath: "/tmp/s.jsonl",
+	};
+	const embed = buildEmbed(record, {
+		job: { schedule: { kind: "daily", value: { time: "09:00" } } },
+		summary: "x".repeat(9000),
+	});
+	assert.equal(embed.color, SEVERITY_COLORS.ok);
+	assert.ok(embed.description.length <= 3800);
+	assert.equal(embed.fields.length, 5);
+	assert.equal(embed.fields[0].name, "Status");
+	assert.match(embed.fields[1].value, /1m 5s/);
+	assert.match(embed.fields[4].value, /persisted/);
+	assert.ok(threadName(record).length <= 100);
 });
 
 test("discoverArtifact finds <cwd>/<root>/<jobId>/*<runId>.html and skips oversized files", async () => {
-  await withTempDir(async (dir) => {
-    const jobDir = join(dir, "raw", "crons", "watchlist");
-    mkdirSync(jobDir, { recursive: true });
-    const html = join(jobDir, "dashboard-run9.html");
-    writeFileSync(html, "<html>hi</html>");
-    writeFileSync(join(jobDir, "dashboard-other.html"), "<html>nope</html>");
-    const found = discoverArtifact({ cwd: dir, jobId: "watchlist", runId: "run9", roots: ["raw/crons"] });
-    assert.equal(found?.path, html);
-    assert.equal(found?.name, "dashboard-run9.html");
+	await withTempDir(async (dir) => {
+		const jobDir = join(dir, "raw", "crons", "watchlist");
+		mkdirSync(jobDir, { recursive: true });
+		const html = join(jobDir, "dashboard-run9.html");
+		writeFileSync(html, "<html>hi</html>");
+		writeFileSync(join(jobDir, "dashboard-other.html"), "<html>nope</html>");
+		const found = discoverArtifact({
+			cwd: dir,
+			jobId: "watchlist",
+			runId: "run9",
+			roots: ["raw/crons"],
+		});
+		assert.equal(found?.path, html);
+		assert.equal(found?.name, "dashboard-run9.html");
 
-    // An explicit tiny maxBytes skips it; the default (8 MiB) would not.
-    assert.equal(discoverArtifact({ cwd: dir, jobId: "watchlist", runId: "run9", roots: ["raw/crons"], maxBytes: 4 }), null);
-    // A missing root/job id is not an error.
-    assert.equal(discoverArtifact({ cwd: dir, jobId: "other", runId: "run9", roots: ["raw/crons"] }), null);
-    assert.equal(discoverArtifact({ cwd: dir, runId: "run9" }), null);
-  });
+		// An explicit tiny maxBytes skips it; the default (8 MiB) would not.
+		assert.equal(
+			discoverArtifact({
+				cwd: dir,
+				jobId: "watchlist",
+				runId: "run9",
+				roots: ["raw/crons"],
+				maxBytes: 4,
+			}),
+			null,
+		);
+		// A missing root/job id is not an error.
+		assert.equal(
+			discoverArtifact({
+				cwd: dir,
+				jobId: "other",
+				runId: "run9",
+				roots: ["raw/crons"],
+			}),
+			null,
+		);
+		assert.equal(discoverArtifact({ cwd: dir, runId: "run9" }), null);
+	});
 });
 
 test("discoverReportFiles finds the run's .md and .html and skips README/LOG", async () => {
-  await withTempDir(async (dir) => {
-    const jobDir = join(dir, "raw", "crons", "watchlist");
-    mkdirSync(jobDir, { recursive: true });
-    writeFileSync(join(jobDir, "2026-01-01T10-00-run9.md"), "# report");
-    writeFileSync(join(jobDir, "2026-01-01T10-00-run9.html"), "<html>dash</html>");
-    writeFileSync(join(jobDir, "README.md"), "readme");
-    writeFileSync(join(jobDir, "LOG.md"), "log");
-    writeFileSync(join(jobDir, "other-run8.md"), "old");
+	await withTempDir(async (dir) => {
+		const jobDir = join(dir, "raw", "crons", "watchlist");
+		mkdirSync(jobDir, { recursive: true });
+		writeFileSync(join(jobDir, "2026-01-01T10-00-run9.md"), "# report");
+		writeFileSync(
+			join(jobDir, "2026-01-01T10-00-run9.html"),
+			"<html>dash</html>",
+		);
+		writeFileSync(join(jobDir, "README.md"), "readme");
+		writeFileSync(join(jobDir, "LOG.md"), "log");
+		writeFileSync(join(jobDir, "other-run8.md"), "old");
 
-    const found = discoverReportFiles({ cwd: dir, jobId: "watchlist", runId: "run9", artifactRoots: ["raw/crons"] });
-    assert.equal(found.mdName, "2026-01-01T10-00-run9.md");
-    assert.equal(found.htmlName, "2026-01-01T10-00-run9.html");
-    assert.equal(found.mdPath, join(jobDir, "2026-01-01T10-00-run9.md"));
-    assert.equal(found.htmlPath, join(jobDir, "2026-01-01T10-00-run9.html"));
+		const found = discoverReportFiles({
+			cwd: dir,
+			jobId: "watchlist",
+			runId: "run9",
+			artifactRoots: ["raw/crons"],
+		});
+		assert.equal(found.mdName, "2026-01-01T10-00-run9.md");
+		assert.equal(found.htmlName, "2026-01-01T10-00-run9.html");
+		assert.equal(found.mdPath, join(jobDir, "2026-01-01T10-00-run9.md"));
+		assert.equal(found.htmlPath, join(jobDir, "2026-01-01T10-00-run9.html"));
 
-    // Missing run/job/root all yield nulls instead of throwing.
-    const empty = { mdPath: null, mdName: null, htmlPath: null, htmlName: null };
-    assert.deepEqual(discoverReportFiles({ cwd: dir, jobId: "watchlist", runId: "nope", artifactRoots: ["raw/crons"] }), empty);
-    assert.deepEqual(discoverReportFiles({ cwd: dir, jobId: "other", runId: "run9", artifactRoots: ["raw/crons"] }), empty);
-    assert.deepEqual(discoverReportFiles({ cwd: dir, runId: "run9" }), empty);
-  });
+		// Missing run/job/root all yield nulls instead of throwing.
+		const empty = {
+			mdPath: null,
+			mdName: null,
+			htmlPath: null,
+			htmlName: null,
+		};
+		assert.deepEqual(
+			discoverReportFiles({
+				cwd: dir,
+				jobId: "watchlist",
+				runId: "nope",
+				artifactRoots: ["raw/crons"],
+			}),
+			empty,
+		);
+		assert.deepEqual(
+			discoverReportFiles({
+				cwd: dir,
+				jobId: "other",
+				runId: "run9",
+				artifactRoots: ["raw/crons"],
+			}),
+			empty,
+		);
+		assert.deepEqual(discoverReportFiles({ cwd: dir, runId: "run9" }), empty);
+	});
 });
 
 test("buildReportLinks builds encoded report URLs and strips a trailing slash", () => {
-  const links = buildReportLinks("https://reports.example.com/", "aws watchlist", {
-    mdName: "report run1.md",
-    htmlName: "dash-run1.html",
-  });
-  assert.equal(links.mdUrl, "https://reports.example.com/aws%20watchlist/report%20run1.md");
-  assert.equal(links.htmlUrl, "https://reports.example.com/aws%20watchlist/dash-run1.html");
+	const links = buildReportLinks("https://reports.example.com/", "aws watchlist", {
+		mdName: "report run1.md",
+		htmlName: "dash-run1.html",
+	});
+	assert.equal(
+		links.mdUrl,
+		"https://reports.example.com/aws%20watchlist/report%20run1.md",
+	);
+	assert.equal(
+		links.htmlUrl,
+		"https://reports.example.com/aws%20watchlist/dash-run1.html",
+	);
 
-  assert.deepEqual(buildReportLinks("", "job", { mdName: "a.md" }), { mdUrl: null, htmlUrl: null });
-  assert.deepEqual(buildReportLinks("https://x", "job", {}), { mdUrl: null, htmlUrl: null });
-  assert.deepEqual(buildReportLinks("https://x", null, { mdName: "a.md" }), { mdUrl: null, htmlUrl: null });
+	assert.deepEqual(buildReportLinks("", "job", { mdName: "a.md" }), {
+		mdUrl: null,
+		htmlUrl: null,
+	});
+	assert.deepEqual(buildReportLinks("https://x", "job", {}), {
+		mdUrl: null,
+		htmlUrl: null,
+	});
+	assert.deepEqual(buildReportLinks("https://x", null, { mdName: "a.md" }), {
+		mdUrl: null,
+		htmlUrl: null,
+	});
 });
 
 // ─── notifyRun (mocked REST) ────────────────────────────────────────────
 
 function jsonResponse(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: { "content-type": "application/json" },
+	});
 }
 
 function mockDiscord() {
-  const calls: { url: string; init: any }[] = [];
-  const fetchFn = async (url: string, init: any) => {
-    calls.push({ url, init });
-    if (url.endsWith("/threads")) return jsonResponse({ id: "thread1" });
-    if (/\/channels\/thread1\/messages$/.test(url)) return jsonResponse({ id: "welcome1" });
-    return jsonResponse({ id: "msg1" });
-  };
-  return { calls, fetchFn };
+	const calls: { url: string; init: any }[] = [];
+	const fetchFn = async (url: string, init: any) => {
+		calls.push({ url, init });
+		if (url.endsWith("/threads")) return jsonResponse({ id: "thread1" });
+		if (/\/channels\/thread1\/messages$/.test(url))
+			return jsonResponse({ id: "welcome1" });
+		return jsonResponse({ id: "msg1" });
+	};
+	return { calls, fetchFn };
 }
 
 const REQ = {
-  url: "https://discord.com/api/v10/channels/111/messages",
+	url: "https://discord.com/api/v10/channels/111/messages",
 };
 
 test("notifyRun (no artifact) posts JSON, creates a thread, persists state and welcomes", async () => {
-  await withTempDir(async (dir) => {
-    const transcript = join(dir, "run.jsonl");
-    writeFileSync(transcript, JSON.stringify({
-      type: "message_end",
-      message: { role: "assistant", content: [{ type: "text", text: "All good — nothing to report." }] },
-    }) + "\n");
-    const sessionPath = join(dir, "session.jsonl");
-    writeFileSync(sessionPath, "{}\n");
-    const { calls, fetchFn } = mockDiscord();
-    const stdout = capture();
+	await withTempDir(async (dir) => {
+		const transcript = join(dir, "run.jsonl");
+		writeFileSync(
+			transcript,
+			JSON.stringify({
+				type: "message_end",
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "All good — nothing to report." }],
+				},
+			}) + "\n",
+		);
+		const sessionPath = join(dir, "session.jsonl");
+		writeFileSync(sessionPath, "{}\n");
+		const { calls, fetchFn } = mockDiscord();
+		const stdout = capture();
 
-    const record = {
-      jobId: "job1", runId: "run1", exitCode: 0, reason: "exit_code",
-      startedAt: "2026-01-01T10:00:00.000Z", finishedAt: "2026-01-01T10:00:09.000Z",
-      transcriptPath: transcript, sessionPath, model: "gpt-test", cwd: dir,
-    };
-    const code = await notifyRun(record, {
-      dataDir: dir,
-      config: { ...DISCORD_CONFIG_TEMPLATE, defaultChannelId: "111", artifactRoots: ["raw/crons"] },
-      botToken: "secret-token",
-      fetchFn,
-      stdout: stdout.stream,
-      stderr: quiet,
-    });
-    assert.equal(code, 0);
-    assert.equal(calls.length, 3, calls.map((c) => c.url).join("\n"));
+		const record = {
+			jobId: "job1",
+			runId: "run1",
+			exitCode: 0,
+			reason: "exit_code",
+			startedAt: "2026-01-01T10:00:00.000Z",
+			finishedAt: "2026-01-01T10:00:09.000Z",
+			transcriptPath: transcript,
+			sessionPath,
+			model: "gpt-test",
+			cwd: dir,
+		};
+		const code = await notifyRun(record, {
+			dataDir: dir,
+			config: {
+				...DISCORD_CONFIG_TEMPLATE,
+				defaultChannelId: "111",
+				artifactRoots: ["raw/crons"],
+			},
+			botToken: "secret-token",
+			fetchFn,
+			stdout: stdout.stream,
+			stderr: quiet,
+		});
+		assert.equal(code, 0);
+		assert.equal(calls.length, 3, calls.map((c) => c.url).join("\n"));
 
-    // 1. channel message: plain JSON, no multipart, token in the header.
-    assert.equal(calls[0].url, REQ.url);
-    assert.equal(typeof calls[0].init.body, "string");
-    const payload = JSON.parse(calls[0].init.body);
-    assert.equal(payload.embeds.length, 1);
-    assert.equal(payload.embeds[0].color, SEVERITY_COLORS.ok);
-    assert.match(payload.embeds[0].description, /nothing to report/);
-    assert.equal(calls[0].init.headers.Authorization, "Bot secret-token");
-    assert.ok(!JSON.stringify(calls[0].init.body).includes("secret-token"));
+		// 1. channel message: plain JSON, no multipart, token in the header.
+		assert.equal(calls[0].url, REQ.url);
+		assert.equal(typeof calls[0].init.body, "string");
+		const payload = JSON.parse(calls[0].init.body);
+		assert.equal(payload.embeds.length, 1);
+		assert.equal(payload.embeds[0].color, SEVERITY_COLORS.ok);
+		assert.match(payload.embeds[0].description, /nothing to report/);
+		assert.equal(calls[0].init.headers.Authorization, "Bot secret-token");
+		assert.ok(!JSON.stringify(calls[0].init.body).includes("secret-token"));
 
-    // 2. thread off that message, public + 24h archive.
-    assert.match(calls[1].url, /\/channels\/111\/messages\/msg1\/threads$/);
-    const threadBody = JSON.parse(calls[1].init.body);
-    assert.match(threadBody.name, /^job1 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · run1$/);
-    assert.equal(threadBody.auto_archive_duration, 1440);
+		// 2. thread off that message, public + 24h archive.
+		assert.match(calls[1].url, /\/channels\/111\/messages\/msg1\/threads$/);
+		const threadBody = JSON.parse(calls[1].init.body);
+		assert.match(
+			threadBody.name,
+			/^job1 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · run1$/,
+		);
+		assert.equal(threadBody.auto_archive_duration, 1440);
 
-    // 3. welcome line in the thread says follow-ups are enabled.
-    assert.match(calls[2].url, /\/channels\/thread1\/messages$/);
-    assert.match(JSON.parse(calls[2].init.body).content, /enabled/);
+		// 3. welcome line in the thread says follow-ups are enabled.
+		assert.match(calls[2].url, /\/channels\/thread1\/messages$/);
+		assert.match(JSON.parse(calls[2].init.body).content, /enabled/);
 
-    // Thread state persisted at 0600 with the session the bot will resume.
-    const threads = loadThreads({ dataDir: dir });
-    assert.deepEqual(Object.keys(threads), ["thread1"]);
-    assert.equal(threads.thread1.jobId, "job1");
-    assert.equal(threads.thread1.runId, "run1");
-    assert.equal(threads.thread1.sessionPath, sessionPath);
-    assert.equal(threads.thread1.model, "gpt-test");
-    assert.equal(threads.thread1.cwd, dir);
-    const mode = statSync(join(dir, "discord-threads.json")).mode & 0o777;
-    assert.equal(mode, 0o600);
-    assert.match(stdout.text(), /notified job1 run run1/);
-  });
+		// Thread state persisted at 0600 with the session the bot will resume.
+		const threads = loadThreads({ dataDir: dir });
+		assert.deepEqual(Object.keys(threads), ["thread1"]);
+		assert.equal(threads.thread1.jobId, "job1");
+		assert.equal(threads.thread1.runId, "run1");
+		assert.equal(threads.thread1.sessionPath, sessionPath);
+		assert.equal(threads.thread1.model, "gpt-test");
+		assert.equal(threads.thread1.cwd, dir);
+		const mode = statSync(join(dir, "discord-threads.json")).mode & 0o777;
+		assert.equal(mode, 0o600);
+		assert.match(stdout.text(), /notified job1 run run1/);
+	});
 });
 
 test("notifyRun reads the job's schedule from jobs.json for the embed", async () => {
-  await withTempDir(async (dir) => {
-    writeFileSync(join(dir, "jobs.json"), JSON.stringify({
-      version: 1,
-      jobs: [{ id: "job1", cwd: dir, prompt: "p", schedule: { kind: "daily", value: { time: "09:00" } }, thinking: "low" }],
-    }));
-    const { calls, fetchFn } = mockDiscord();
-    const code = await notifyRun(
-      { jobId: "job1", runId: "run9", exitCode: 0, reason: "exit_code", startedAt: "2026-01-01T10:00:00Z", finishedAt: "2026-01-01T10:00:01Z" },
-      {
-        dataDir: dir,
-        config: { ...DISCORD_CONFIG_TEMPLATE, defaultChannelId: "111" },
-        botToken: "tok",
-        fetchFn,
-        stdout: quiet,
-        stderr: quiet,
-      },
-    );
-    assert.equal(code, 0);
-    const embed = JSON.parse(calls[0].init.body).embeds[0];
-    const schedule = embed.fields.find((f: any) => f.name === "Schedule");
-    assert.equal(schedule.value, "daily @ 09:00");
-  });
+	await withTempDir(async (dir) => {
+		writeFileSync(
+			join(dir, "jobs.json"),
+			JSON.stringify({
+				version: 1,
+				jobs: [
+					{
+						id: "job1",
+						cwd: dir,
+						prompt: "p",
+						schedule: { kind: "daily", value: { time: "09:00" } },
+						thinking: "low",
+					},
+				],
+			}),
+		);
+		const { calls, fetchFn } = mockDiscord();
+		const code = await notifyRun(
+			{
+				jobId: "job1",
+				runId: "run9",
+				exitCode: 0,
+				reason: "exit_code",
+				startedAt: "2026-01-01T10:00:00Z",
+				finishedAt: "2026-01-01T10:00:01Z",
+			},
+			{
+				dataDir: dir,
+				config: { ...DISCORD_CONFIG_TEMPLATE, defaultChannelId: "111" },
+				botToken: "tok",
+				fetchFn,
+				stdout: quiet,
+				stderr: quiet,
+			},
+		);
+		assert.equal(code, 0);
+		const embed = JSON.parse(calls[0].init.body).embeds[0];
+		const schedule = embed.fields.find((f: any) => f.name === "Schedule");
+		assert.equal(schedule.value, "daily @ 09:00");
+	});
 });
 
 test("notifyRun uploads the .html dashboard as multipart and prunes old threads", async () => {
-  await withTempDir(async (dir) => {
-    const htmlDir = join(dir, "raw", "crons", "aws-watchlist");
-    mkdirSync(htmlDir, { recursive: true });
-    writeFileSync(join(htmlDir, "dash-run2.html"), "<html>dashboard</html>");
+	await withTempDir(async (dir) => {
+		const htmlDir = join(dir, "raw", "crons", "aws-watchlist");
+		mkdirSync(htmlDir, { recursive: true });
+		writeFileSync(join(htmlDir, "dash-run2.html"), "<html>dashboard</html>");
 
-    // Pre-fill the thread map past the cap; the newest entry must win.
-    const threads: Record<string, any> = {};
-    for (let i = 0; i < DISCORD_THREADS_MAX; i++) {
-      threads[`old${i}`] = {
-        jobId: "old", runId: `r${i}`, sessionPath: null,
-        createdAt: new Date(Date.UTC(2020, 0, 1) + i * 1000).toISOString(),
-      };
-    }
-    writeFileSync(join(dir, "discord-threads.json"), JSON.stringify(threads));
-    assert.equal(Object.keys(loadThreads({ dataDir: dir })).length, DISCORD_THREADS_MAX);
+		// Pre-fill the thread map past the cap; the newest entry must win.
+		const threads: Record<string, any> = {};
+		for (let i = 0; i < DISCORD_THREADS_MAX; i++) {
+			threads[`old${i}`] = {
+				jobId: "old",
+				runId: `r${i}`,
+				sessionPath: null,
+				createdAt: new Date(Date.UTC(2020, 0, 1) + i * 1000).toISOString(),
+			};
+		}
+		writeFileSync(join(dir, "discord-threads.json"), JSON.stringify(threads));
+		assert.equal(
+			Object.keys(loadThreads({ dataDir: dir })).length,
+			DISCORD_THREADS_MAX,
+		);
 
-    const { calls, fetchFn } = mockDiscord();
-    const code = await notifyRun(
-      {
-        jobId: "aws-watchlist", runId: "run2", exitCode: 0, reason: "exit_code",
-        startedAt: "2026-01-01T10:00:00.000Z", finishedAt: "2026-01-01T10:00:01.000Z",
-        cwd: dir,
-      },
-      {
-        dataDir: dir,
-        config: { ...DISCORD_CONFIG_TEMPLATE, defaultChannelId: "111", artifactRoots: ["raw/crons"] },
-        botToken: "tok",
-        fetchFn,
-        stdout: quiet,
-        stderr: quiet,
-      },
-    );
-    assert.equal(code, 0);
-    assert.ok(calls[0].init.body instanceof FormData, "dashboard upload is multipart");
-    const form = calls[0].init.body as FormData;
-    const payload = JSON.parse(String(form.get("payload_json")));
-    assert.equal(payload.embeds.length, 1);
-    assert.match(payload.embeds[0].footer.text, /dashboard/);
-    const file = form.get("files[0]") as File;
-    assert.equal(file.name, "dash-run2.html");
-    assert.equal(await file.text(), "<html>dashboard</html>");
+		const { calls, fetchFn } = mockDiscord();
+		const code = await notifyRun(
+			{
+				jobId: "aws-watchlist",
+				runId: "run2",
+				exitCode: 0,
+				reason: "exit_code",
+				startedAt: "2026-01-01T10:00:00.000Z",
+				finishedAt: "2026-01-01T10:00:01.000Z",
+				cwd: dir,
+			},
+			{
+				dataDir: dir,
+				config: {
+					...DISCORD_CONFIG_TEMPLATE,
+					defaultChannelId: "111",
+					artifactRoots: ["raw/crons"],
+				},
+				botToken: "tok",
+				fetchFn,
+				stdout: quiet,
+				stderr: quiet,
+			},
+		);
+		assert.equal(code, 0);
+		assert.ok(
+			calls[0].init.body instanceof FormData,
+			"dashboard upload is multipart",
+		);
+		const form = calls[0].init.body as FormData;
+		const payload = JSON.parse(String(form.get("payload_json")));
+		assert.equal(payload.embeds.length, 1);
+		assert.match(payload.embeds[0].footer.text, /dashboard/);
+		const file = form.get("files[0]") as File;
+		assert.equal(file.name, "dash-run2.html");
+		assert.equal(await file.text(), "<html>dashboard</html>");
 
-    const persisted = loadThreads({ dataDir: dir });
-    assert.equal(Object.keys(persisted).length, DISCORD_THREADS_MAX);
-    assert.ok(persisted.thread1, "newest thread retained");
-    assert.equal(persisted.old0, undefined, "oldest thread pruned");
-  });
+		const persisted = loadThreads({ dataDir: dir });
+		assert.equal(Object.keys(persisted).length, DISCORD_THREADS_MAX);
+		assert.ok(persisted.thread1, "newest thread retained");
+		assert.equal(persisted.old0, undefined, "oldest thread pruned");
+	});
 });
 
 test("buildEmbed links the report, sets embed.url and keeps the description scannable", () => {
-  const record = {
-    jobId: "job1", runId: "r1", exitCode: 0, reason: "exit_code",
-    startedAt: "2026-01-01T10:00:00.000Z", finishedAt: "2026-01-01T10:01:05.000Z",
-  };
-  const links = {
-    mdUrl: "https://reports.example.com/job1/report-run1.md",
-    htmlUrl: "https://reports.example.com/job1/dash-run1.html",
-  };
-  const raw = [
-    "# Report",
-    "```mermaid",
-    "graph TD; A-->B",
-    "```",
-    "| a | b |",
-    "|---|---|",
-    "| 1 | 2 |",
-    "| 3 | 4 |",
-    "x".repeat(5000),
-  ].join("\n");
-  const embed = buildEmbed(record, { summary: raw, links });
+	const record = {
+		jobId: "job1",
+		runId: "r1",
+		exitCode: 0,
+		reason: "exit_code",
+		startedAt: "2026-01-01T10:00:00.000Z",
+		finishedAt: "2026-01-01T10:01:05.000Z",
+	};
+	const links = {
+		mdUrl: "https://reports.example.com/job1/report-run1.md",
+		htmlUrl: "https://reports.example.com/job1/dash-run1.html",
+	};
+	const raw = [
+		"# Report",
+		"```mermaid",
+		"graph TD; A-->B",
+		"```",
+		"| a | b |",
+		"|---|---|",
+		"| 1 | 2 |",
+		"| 3 | 4 |",
+		"x".repeat(5000),
+	].join("\n");
+	const embed = buildEmbed(record, { summary: raw, links });
 
-  assert.equal(embed.url, links.htmlUrl);
-  assert.match(embed.description, /\[Abrir dashboard HTML\]\(https:\/\/reports\.example\.com\/job1\/dash-run1\.html\)/);
-  assert.match(embed.description, /\[Ver reporte\]\(https:\/\/reports\.example\.com\/job1\/report-run1\.md\)/);
-  assert.doesNotMatch(embed.description, /mermaid/);
-  assert.doesNotMatch(embed.description, /^\s*\|/m);
-  assert.doesNotMatch(embed.description, /xxxxx/);
+	assert.equal(embed.url, links.htmlUrl);
+	assert.match(
+		embed.description,
+		/\[Abrir dashboard HTML\]\(https:\/\/reports\.example\.com\/job1\/dash-run1\.html\)/,
+	);
+	assert.match(
+		embed.description,
+		/\[Ver reporte\]\(https:\/\/reports\.example\.com\/job1\/report-run1\.md\)/,
+	);
+	assert.doesNotMatch(embed.description, /mermaid/);
+	assert.doesNotMatch(embed.description, /^\s*\|/m);
+	assert.doesNotMatch(embed.description, /xxxxx/);
 
-  // With only an MD report the title still links somewhere sensible.
-  const mdOnly = buildEmbed(record, { summary: "short", links: { mdUrl: links.mdUrl, htmlUrl: null } });
-  assert.equal(mdOnly.url, links.mdUrl);
-  assert.match(mdOnly.description, /\[Ver reporte\]/);
-  assert.doesNotMatch(mdOnly.description, /HTML/);
+	// With only an MD report the title still links somewhere sensible.
+	const mdOnly = buildEmbed(record, {
+		summary: "short",
+		links: { mdUrl: links.mdUrl, htmlUrl: null },
+	});
+	assert.equal(mdOnly.url, links.mdUrl);
+	assert.match(mdOnly.description, /\[Ver reporte\]/);
+	assert.doesNotMatch(mdOnly.description, /HTML/);
 
-  // No links keeps the old shape (5 fields, no url).
-  const plain = buildEmbed(record, { summary: "short" });
-  assert.equal(plain.fields.length, 5);
-  assert.equal(plain.url, undefined);
+	// No links keeps the old shape (5 fields, no url).
+	const plain = buildEmbed(record, { summary: "short" });
+	assert.equal(plain.fields.length, 5);
+	assert.equal(plain.url, undefined);
 });
 
 test("notifyRun with reportBaseUrl posts clickable links and zero .html attachment", async () => {
-  await withTempDir(async (dir) => {
-    const jobDir = join(dir, "raw", "crons", "aws-watchlist");
-    mkdirSync(jobDir, { recursive: true });
-    writeFileSync(join(jobDir, "report-run2.md"), "# report\n\nAll good");
-    writeFileSync(join(jobDir, "dash-run2.html"), "<html>dashboard</html>");
+	await withTempDir(async (dir) => {
+		const jobDir = join(dir, "raw", "crons", "aws-watchlist");
+		mkdirSync(jobDir, { recursive: true });
+		writeFileSync(join(jobDir, "report-run2.md"), "# report\n\nAll good");
+		writeFileSync(join(jobDir, "dash-run2.html"), "<html>dashboard</html>");
 
-    const { calls, fetchFn } = mockDiscord();
-    const code = await notifyRun(
-      {
-        jobId: "aws-watchlist", runId: "run2", exitCode: 0, reason: "exit_code",
-        startedAt: "2026-01-01T10:00:00.000Z", finishedAt: "2026-01-01T10:00:01.000Z",
-        cwd: dir,
-      },
-      {
-        dataDir: dir,
-        config: {
-          ...DISCORD_CONFIG_TEMPLATE,
-          defaultChannelId: "111",
-          reportBaseUrl: "https://reports.example.com/",
-          artifactRoots: ["raw/crons"],
-        },
-        botToken: "tok",
-        fetchFn,
-        stdout: quiet,
-        stderr: quiet,
-      },
-    );
-    assert.equal(code, 0);
-    assert.equal(typeof calls[0].init.body, "string", "no multipart upload when reportBaseUrl is set");
-    const payload = JSON.parse(calls[0].init.body);
-    const embed = payload.embeds[0];
-    assert.equal(embed.url, "https://reports.example.com/aws-watchlist/dash-run2.html");
-    assert.match(embed.description, /report-run2\.md/);
-    assert.match(embed.description, /dash-run2\.html/);
-  });
+		const { calls, fetchFn } = mockDiscord();
+		const code = await notifyRun(
+			{
+				jobId: "aws-watchlist",
+				runId: "run2",
+				exitCode: 0,
+				reason: "exit_code",
+				startedAt: "2026-01-01T10:00:00.000Z",
+				finishedAt: "2026-01-01T10:00:01.000Z",
+				cwd: dir,
+			},
+			{
+				dataDir: dir,
+				config: {
+					...DISCORD_CONFIG_TEMPLATE,
+					defaultChannelId: "111",
+					reportBaseUrl: "https://reports.example.com/",
+					artifactRoots: ["raw/crons"],
+				},
+				botToken: "tok",
+				fetchFn,
+				stdout: quiet,
+				stderr: quiet,
+			},
+		);
+		assert.equal(code, 0);
+		assert.equal(
+			typeof calls[0].init.body,
+			"string",
+			"no multipart upload when reportBaseUrl is set",
+		);
+		const payload = JSON.parse(calls[0].init.body);
+		const embed = payload.embeds[0];
+		assert.equal(
+			embed.url,
+			"https://reports.example.com/aws-watchlist/dash-run2.html",
+		);
+		assert.match(embed.description, /report-run2\.md/);
+		assert.match(embed.description, /dash-run2\.html/);
+	});
 });
 
 test("notifyRun attachHtml: true still uploads the .html dashboard with reportBaseUrl set", async () => {
-  await withTempDir(async (dir) => {
-    const jobDir = join(dir, "raw", "crons", "aws-watchlist");
-    mkdirSync(jobDir, { recursive: true });
-    writeFileSync(join(jobDir, "dash-run2.html"), "<html>dashboard</html>");
+	await withTempDir(async (dir) => {
+		const jobDir = join(dir, "raw", "crons", "aws-watchlist");
+		mkdirSync(jobDir, { recursive: true });
+		writeFileSync(join(jobDir, "dash-run2.html"), "<html>dashboard</html>");
 
-    const { calls, fetchFn } = mockDiscord();
-    const code = await notifyRun(
-      {
-        jobId: "aws-watchlist", runId: "run2", exitCode: 0, reason: "exit_code",
-        startedAt: "2026-01-01T10:00:00.000Z", finishedAt: "2026-01-01T10:00:01.000Z",
-        cwd: dir,
-      },
-      {
-        dataDir: dir,
-        config: {
-          ...DISCORD_CONFIG_TEMPLATE,
-          defaultChannelId: "111",
-          reportBaseUrl: "https://reports.example.com",
-          attachHtml: true,
-          artifactRoots: ["raw/crons"],
-        },
-        botToken: "tok",
-        fetchFn,
-        stdout: quiet,
-        stderr: quiet,
-      },
-    );
-    assert.equal(code, 0);
-    assert.ok(calls[0].init.body instanceof FormData, "explicit attachHtml: true uploads the dashboard");
-    const form = calls[0].init.body as FormData;
-    const payload = JSON.parse(String(form.get("payload_json")));
-    assert.equal(payload.embeds[0].url, "https://reports.example.com/aws-watchlist/dash-run2.html");
-    const file = form.get("files[0]") as File;
-    assert.equal(file.name, "dash-run2.html");
-    assert.equal(await file.text(), "<html>dashboard</html>");
-  });
+		const { calls, fetchFn } = mockDiscord();
+		const code = await notifyRun(
+			{
+				jobId: "aws-watchlist",
+				runId: "run2",
+				exitCode: 0,
+				reason: "exit_code",
+				startedAt: "2026-01-01T10:00:00.000Z",
+				finishedAt: "2026-01-01T10:00:01.000Z",
+				cwd: dir,
+			},
+			{
+				dataDir: dir,
+				config: {
+					...DISCORD_CONFIG_TEMPLATE,
+					defaultChannelId: "111",
+					reportBaseUrl: "https://reports.example.com",
+					attachHtml: true,
+					artifactRoots: ["raw/crons"],
+				},
+				botToken: "tok",
+				fetchFn,
+				stdout: quiet,
+				stderr: quiet,
+			},
+		);
+		assert.equal(code, 0);
+		assert.ok(
+			calls[0].init.body instanceof FormData,
+			"explicit attachHtml: true uploads the dashboard",
+		);
+		const form = calls[0].init.body as FormData;
+		const payload = JSON.parse(String(form.get("payload_json")));
+		assert.equal(
+			payload.embeds[0].url,
+			"https://reports.example.com/aws-watchlist/dash-run2.html",
+		);
+		const file = form.get("files[0]") as File;
+		assert.equal(file.name, "dash-run2.html");
+		assert.equal(await file.text(), "<html>dashboard</html>");
+	});
 });
 
 test("notifyRun runs syncCommand before posting and still posts when it fails", async () => {
-  await withTempDir(async (dir) => {
-    const marker = join(dir, "synced.txt");
-    let markerAtPost: string | null = null;
-    const calls: { url: string; init: any }[] = [];
-    const fetchFn = async (url: string, init: any) => {
-      calls.push({ url, init });
-      if (markerAtPost === null && /\/channels\/111\/messages$/.test(url)) {
-        markerAtPost = existsSync(marker) ? "present" : "missing";
-      }
-      if (url.endsWith("/threads")) return jsonResponse({ id: "thread1" });
-      if (/\/channels\/thread1\/messages$/.test(url)) return jsonResponse({ id: "welcome1" });
-      return jsonResponse({ id: "msg1" });
-    };
+	await withTempDir(async (dir) => {
+		const marker = join(dir, "synced.txt");
+		let markerAtPost: string | null = null;
+		const calls: { url: string; init: any }[] = [];
+		const fetchFn = async (url: string, init: any) => {
+			calls.push({ url, init });
+			if (markerAtPost === null && /\/channels\/111\/messages$/.test(url)) {
+				markerAtPost = existsSync(marker) ? "present" : "missing";
+			}
+			if (url.endsWith("/threads")) return jsonResponse({ id: "thread1" });
+			if (/\/channels\/thread1\/messages$/.test(url))
+				return jsonResponse({ id: "welcome1" });
+			return jsonResponse({ id: "msg1" });
+		};
 
-    const code = await notifyRun(
-      {
-        jobId: "aws-watchlist", runId: "run2", exitCode: 0, reason: "exit_code",
-        startedAt: "2026-01-01T10:00:00.000Z", finishedAt: "2026-01-01T10:00:01.000Z",
-        cwd: dir,
-      },
-      {
-        dataDir: dir,
-        config: {
-          ...DISCORD_CONFIG_TEMPLATE,
-          defaultChannelId: "111",
-          syncCommand: "printf '%s' \"$PI_TICK_RUN_ID\" > synced.txt",
-        },
-        botToken: "tok",
-        fetchFn,
-        stdout: quiet,
-        stderr: quiet,
-      },
-    );
-    assert.equal(code, 0);
-    assert.equal(markerAtPost, "present", "syncCommand ran before the first post");
-    assert.equal(readFileSync(marker, "utf8"), "run2", "syncCommand saw PI_TICK_RUN_ID");
-    assert.equal(calls.length, 3);
+		const code = await notifyRun(
+			{
+				jobId: "aws-watchlist",
+				runId: "run2",
+				exitCode: 0,
+				reason: "exit_code",
+				startedAt: "2026-01-01T10:00:00.000Z",
+				finishedAt: "2026-01-01T10:00:01.000Z",
+				cwd: dir,
+			},
+			{
+				dataDir: dir,
+				config: {
+					...DISCORD_CONFIG_TEMPLATE,
+					defaultChannelId: "111",
+					syncCommand: "printf '%s' \"$PI_TICK_RUN_ID\" > synced.txt",
+				},
+				botToken: "tok",
+				fetchFn,
+				stdout: quiet,
+				stderr: quiet,
+			},
+		);
+		assert.equal(code, 0);
+		assert.equal(
+			markerAtPost,
+			"present",
+			"syncCommand ran before the first post",
+		);
+		assert.equal(
+			readFileSync(marker, "utf8"),
+			"run2",
+			"syncCommand saw PI_TICK_RUN_ID",
+		);
+		assert.equal(calls.length, 3);
 
-    // A failing sync command is one warning line and never blocks the post.
-    const stderr = capture();
-    const failing = mockDiscord();
-    const failCode = await notifyRun(
-      {
-        jobId: "aws-watchlist", runId: "run3", exitCode: 0, reason: "exit_code",
-        startedAt: "2026-01-01T10:00:00.000Z", finishedAt: "2026-01-01T10:00:01.000Z",
-        cwd: dir,
-      },
-      {
-        dataDir: dir,
-        config: { ...DISCORD_CONFIG_TEMPLATE, defaultChannelId: "111", syncCommand: "exit 3" },
-        botToken: "tok",
-        fetchFn: failing.fetchFn,
-        stdout: quiet,
-        stderr: stderr.stream,
-      },
-    );
-    assert.equal(failCode, 0);
-    assert.equal(failing.calls.length, 3);
-    assert.match(stderr.text(), /syncCommand failed/);
-    assert.equal(stderr.text().trim().split("\n").length, 1);
-  });
+		// A failing sync command is one warning line and never blocks the post.
+		const stderr = capture();
+		const failing = mockDiscord();
+		const failCode = await notifyRun(
+			{
+				jobId: "aws-watchlist",
+				runId: "run3",
+				exitCode: 0,
+				reason: "exit_code",
+				startedAt: "2026-01-01T10:00:00.000Z",
+				finishedAt: "2026-01-01T10:00:01.000Z",
+				cwd: dir,
+			},
+			{
+				dataDir: dir,
+				config: {
+					...DISCORD_CONFIG_TEMPLATE,
+					defaultChannelId: "111",
+					syncCommand: "exit 3",
+				},
+				botToken: "tok",
+				fetchFn: failing.fetchFn,
+				stdout: quiet,
+				stderr: stderr.stream,
+			},
+		);
+		assert.equal(failCode, 0);
+		assert.equal(failing.calls.length, 3);
+		assert.match(stderr.text(), /syncCommand failed/);
+		assert.equal(stderr.text().trim().split("\n").length, 1);
+	});
 });
 
 test("notifyRun reports missing configuration as one stderr line and does not call fetch", async () => {
-  await withTempDir(async (dir) => {
-    const { calls, fetchFn } = mockDiscord();
-    const stderr = capture();
-    const code = await notifyRun(
-      { jobId: "j", runId: "r", exitCode: 0, reason: "exit_code" },
-      { dataDir: dir, fetchFn, stdout: quiet, stderr: stderr.stream },
-    );
-    assert.equal(code, 1);
-    assert.equal(calls.length, 0);
-    assert.equal(stderr.text().trim().split("\n").length, 1);
-    assert.match(stderr.text(), /not configured/);
-  });
+	await withTempDir(async (dir) => {
+		const { calls, fetchFn } = mockDiscord();
+		const stderr = capture();
+		const code = await notifyRun(
+			{ jobId: "j", runId: "r", exitCode: 0, reason: "exit_code" },
+			{ dataDir: dir, fetchFn, stdout: quiet, stderr: stderr.stream },
+		);
+		assert.equal(code, 1);
+		assert.equal(calls.length, 0);
+		assert.equal(stderr.text().trim().split("\n").length, 1);
+		assert.match(stderr.text(), /not configured/);
+	});
 });
 
 test("notifyRun honours PI_TICK_DISCORD_TOKEN over an empty file token", async () => {
-  await withTempDir(async (dir) => {
-    writeFileSync(join(dir, "discord.json"), JSON.stringify({ ...DISCORD_CONFIG_TEMPLATE, defaultChannelId: "111" }));
-    const saved = process.env.PI_TICK_DISCORD_TOKEN;
-    process.env.PI_TICK_DISCORD_TOKEN = "from-env";
-    try {
-      const { calls, fetchFn } = mockDiscord();
-      const code = await notifyRun(
-        { jobId: "j", runId: "r", exitCode: 0, reason: "exit_code", startedAt: "2026-01-01T10:00:00Z", finishedAt: "2026-01-01T10:00:01Z" },
-        { dataDir: dir, fetchFn, stdout: quiet, stderr: quiet },
-      );
-      assert.equal(code, 0);
-      assert.equal(calls[0].init.headers.Authorization, "Bot from-env");
-    } finally {
-      if (saved === undefined) delete process.env.PI_TICK_DISCORD_TOKEN;
-      else process.env.PI_TICK_DISCORD_TOKEN = saved;
-    }
-  });
+	await withTempDir(async (dir) => {
+		writeFileSync(
+			join(dir, "discord.json"),
+			JSON.stringify({ ...DISCORD_CONFIG_TEMPLATE, defaultChannelId: "111" }),
+		);
+		const saved = process.env.PI_TICK_DISCORD_TOKEN;
+		process.env.PI_TICK_DISCORD_TOKEN = "from-env";
+		try {
+			const { calls, fetchFn } = mockDiscord();
+			const code = await notifyRun(
+				{
+					jobId: "j",
+					runId: "r",
+					exitCode: 0,
+					reason: "exit_code",
+					startedAt: "2026-01-01T10:00:00Z",
+					finishedAt: "2026-01-01T10:00:01Z",
+				},
+				{ dataDir: dir, fetchFn, stdout: quiet, stderr: quiet },
+			);
+			assert.equal(code, 0);
+			assert.equal(calls[0].init.headers.Authorization, "Bot from-env");
+		} finally {
+			if (saved === undefined) delete process.env.PI_TICK_DISCORD_TOKEN;
+			else process.env.PI_TICK_DISCORD_TOKEN = saved;
+		}
+	});
 });
 
 test("discord notify CLI reads the run record from stdin", async () => {
-  await withTempDir(async (dir) => {
-    const saved = process.env.PI_TICK_DATA_DIR;
-    process.env.PI_TICK_DATA_DIR = dir;
-    try {
-      writeFileSync(join(dir, "discord.json"), JSON.stringify({
-        ...DISCORD_CONFIG_TEMPLATE, botToken: "tok", defaultChannelId: "111",
-      }));
-      const { calls, fetchFn } = mockDiscord();
-      const stdin = Readable.from([JSON.stringify({
-        jobId: "j", runId: "r", exitCode: 0, reason: "exit_code",
-        startedAt: "2026-01-01T10:00:00Z", finishedAt: "2026-01-01T10:00:01Z",
-      }) + "\n"]);
-      const code = await cmdDiscord(["notify"], { stdin, stdout: quiet, stderr: quiet, fetchFn });
-      assert.equal(code, 0);
-      assert.equal(calls.length, 3);
-    } finally {
-      if (saved === undefined) delete process.env.PI_TICK_DATA_DIR;
-      else process.env.PI_TICK_DATA_DIR = saved;
-    }
-  });
+	await withTempDir(async (dir) => {
+		const saved = process.env.PI_TICK_DATA_DIR;
+		process.env.PI_TICK_DATA_DIR = dir;
+		try {
+			writeFileSync(
+				join(dir, "discord.json"),
+				JSON.stringify({
+					...DISCORD_CONFIG_TEMPLATE,
+					botToken: "tok",
+					defaultChannelId: "111",
+				}),
+			);
+			const { calls, fetchFn } = mockDiscord();
+			const stdin = Readable.from([
+				JSON.stringify({
+					jobId: "j",
+					runId: "r",
+					exitCode: 0,
+					reason: "exit_code",
+					startedAt: "2026-01-01T10:00:00Z",
+					finishedAt: "2026-01-01T10:00:01Z",
+				}) + "\n",
+			]);
+			const code = await cmdDiscord(["notify"], {
+				stdin,
+				stdout: quiet,
+				stderr: quiet,
+				fetchFn,
+			});
+			assert.equal(code, 0);
+			assert.equal(calls.length, 3);
+		} finally {
+			if (saved === undefined) delete process.env.PI_TICK_DATA_DIR;
+			else process.env.PI_TICK_DATA_DIR = saved;
+		}
+	});
 });
 
 test("the REST client retries a 429 with retry_after and gives up after 2 retries", async () => {
-  let calls = 0;
-  const sleeps: number[] = [];
-  const fetchFn = async () => {
-    calls++;
-    return new Response(JSON.stringify({ retry_after: 0.25, message: "slow down" }), { status: 429 });
-  };
-  const api = createDiscordApi({ token: "t", fetchFn, sleepFn: async (ms: number) => { sleeps.push(ms); } });
-  await assert.rejects(() => api.postMessage("1", { content: "x" }), /rate limited/);
-  assert.equal(calls, 3, "one attempt plus two retries");
-  assert.deepEqual(sleeps, [250, 250]);
+	let calls = 0;
+	const sleeps: number[] = [];
+	const fetchFn = async () => {
+		calls++;
+		return new Response(
+			JSON.stringify({ retry_after: 0.25, message: "slow down" }),
+			{ status: 429 },
+		);
+	};
+	const api = createDiscordApi({
+		token: "t",
+		fetchFn,
+		sleepFn: async (ms: number) => {
+			sleeps.push(ms);
+		},
+	});
+	await assert.rejects(
+		() => api.postMessage("1", { content: "x" }),
+		/rate limited/,
+	);
+	assert.equal(calls, 3, "one attempt plus two retries");
+	assert.deepEqual(sleeps, [250, 250]);
 });
 
 test("the REST client succeeds on the retry after a 429 and never leaks the token", async () => {
-  let calls = 0;
-  const fetchFn = async (url: string, init: any) => {
-    calls++;
-    if (calls === 1) return new Response(JSON.stringify({ retry_after: 0 }), { status: 429 });
-    return new Response(JSON.stringify({ id: "ok", auth: init.headers.Authorization }), { status: 200 });
-  };
-  const api = createDiscordApi({ token: "sekrit", fetchFn, sleepFn: async () => {} });
-  const body = await api.postMessage("1", { content: "x" });
-  assert.equal(calls, 2);
-  assert.equal(body.id, "ok");
-  assert.equal(body.auth, "Bot sekrit");
-  assert.ok(!JSON.stringify(body).includes("discord:"));
+	let calls = 0;
+	const fetchFn = async (url: string, init: any) => {
+		calls++;
+		if (calls === 1)
+			return new Response(JSON.stringify({ retry_after: 0 }), { status: 429 });
+		return new Response(
+			JSON.stringify({ id: "ok", auth: init.headers.Authorization }),
+			{ status: 200 },
+		);
+	};
+	const api = createDiscordApi({
+		token: "sekrit",
+		fetchFn,
+		sleepFn: async () => {},
+	});
+	const body = await api.postMessage("1", { content: "x" });
+	assert.equal(calls, 2);
+	assert.equal(body.id, "ok");
+	assert.equal(body.auth, "Bot sekrit");
+	assert.ok(!JSON.stringify(body).includes("discord:"));
 });
 
 // ─── handleMessageCreate ───────────────────────────────────────────────
 
 function fakeApi() {
-  const messages: { channelId: string; payload: any }[] = [];
-  const typing: string[] = [];
-  return {
-    messages,
-    typing,
-    api: {
-      postMessage: async (channelId: string, payload: any) => {
-        messages.push({ channelId, payload });
-        return { id: `m${messages.length}` };
-      },
-      sendTyping: async (channelId: string) => { typing.push(channelId); return {}; },
-    },
-  };
+	const messages: { channelId: string; payload: any }[] = [];
+	const typing: string[] = [];
+	return {
+		messages,
+		typing,
+		api: {
+			postMessage: async (channelId: string, payload: any) => {
+				messages.push({ channelId, payload });
+				return { id: `m${messages.length}` };
+			},
+			sendTyping: async (channelId: string) => {
+				typing.push(channelId);
+				return {};
+			},
+		},
+	};
 }
 
 function threadSetup(dir: string, over: Record<string, unknown> = {}) {
-  const sessionPath = join(dir, "session.jsonl");
-  writeFileSync(sessionPath, "{}\n");
-  return {
-    t1: {
-      jobId: "job1", runId: "run1", sessionPath, cwd: dir, model: null, thinking: null,
-      createdAt: new Date().toISOString(), ...over,
-    },
-  };
+	const sessionPath = join(dir, "session.jsonl");
+	writeFileSync(sessionPath, "{}\n");
+	return {
+		t1: {
+			jobId: "job1",
+			runId: "run1",
+			sessionPath,
+			cwd: dir,
+			model: null,
+			thinking: null,
+			createdAt: new Date().toISOString(),
+			...over,
+		},
+	};
 }
 
 const msg = (content: string, over: Record<string, unknown> = {}) => ({
-  channel_id: "t1",
-  content,
-  author: { id: "u1", bot: false },
-  ...over,
+	channel_id: "t1",
+	content,
+	author: { id: "u1", bot: false },
+	...over,
 });
 
 test("handleMessageCreate ignores bots, empty content and unknown threads", async () => {
-  await withTempDir(async (dir) => {
-    const { api, messages } = fakeApi();
-    const deps = { api, config: { allowedUserIds: ["u1"] }, threads: threadSetup(dir), stderr: quiet };
-    assert.deepEqual(await handleMessageCreate(msg("hi", { author: { id: "u1", bot: true } }), deps), { action: "ignored", reason: "bot" });
-    assert.deepEqual(await handleMessageCreate(msg("   "), deps), { action: "ignored", reason: "empty" });
-    assert.deepEqual(await handleMessageCreate(msg("hi", { channel_id: "nope" }), deps), { action: "ignored", reason: "unknown_thread" });
-    assert.equal(messages.length, 0);
-  });
+	await withTempDir(async (dir) => {
+		const { api, messages } = fakeApi();
+		const deps = {
+			api,
+			config: { allowedUserIds: ["u1"] },
+			threads: threadSetup(dir),
+			stderr: quiet,
+		};
+		assert.deepEqual(
+			await handleMessageCreate(
+				msg("hi", { author: { id: "u1", bot: true } }),
+				deps,
+			),
+			{ action: "ignored", reason: "bot" },
+		);
+		assert.deepEqual(await handleMessageCreate(msg("   "), deps), {
+			action: "ignored",
+			reason: "empty",
+		});
+		assert.deepEqual(
+			await handleMessageCreate(msg("hi", { channel_id: "nope" }), deps),
+			{ action: "ignored", reason: "unknown_thread" },
+		);
+		assert.equal(messages.length, 0);
+	});
 });
 
 test("handleMessageCreate ignores an unauthorized user and logs only once", async () => {
-  await withTempDir(async (dir) => {
-    const { api, messages } = fakeApi();
-    const stderr = capture();
-    const deps = { api, config: { allowedUserIds: ["u1"] }, threads: threadSetup(dir), stderr: stderr.stream };
-    const m = msg("hi", { author: { id: "intruder", bot: false } });
-    assert.deepEqual(await handleMessageCreate(m, deps), { action: "ignored", reason: "unauthorized" });
-    assert.deepEqual(await handleMessageCreate(m, deps), { action: "ignored", reason: "unauthorized" });
-    assert.equal(messages.length, 0);
-    assert.equal((stderr.text().match(/unauthorized user/g) || []).length, 1);
-    assert.ok(!/token/i.test(stderr.text()), "never mentions the token");
-  });
+	await withTempDir(async (dir) => {
+		const { api, messages } = fakeApi();
+		const stderr = capture();
+		const deps = {
+			api,
+			config: { allowedUserIds: ["u1"] },
+			threads: threadSetup(dir),
+			stderr: stderr.stream,
+		};
+		const m = msg("hi", { author: { id: "intruder", bot: false } });
+		assert.deepEqual(await handleMessageCreate(m, deps), {
+			action: "ignored",
+			reason: "unauthorized",
+		});
+		assert.deepEqual(await handleMessageCreate(m, deps), {
+			action: "ignored",
+			reason: "unauthorized",
+		});
+		assert.equal(messages.length, 0);
+		assert.equal((stderr.text().match(/unauthorized user/g) || []).length, 1);
+		assert.ok(!/token/i.test(stderr.text()), "never mentions the token");
+	});
 });
 
 test("handleMessageCreate replies politely when the run has no persisted session", async () => {
-  await withTempDir(async (dir) => {
-    const { api, messages } = fakeApi();
-    let ran = false;
-    const deps = {
-      api,
-      config: { allowedUserIds: ["u1"] },
-      threads: threadSetup(dir, { sessionPath: null }),
-      stderr: quiet,
-      runPi: async () => { ran = true; return { code: 0, stdout: "x" }; },
-    };
-    const res = await handleMessageCreate(msg("hi"), deps);
-    assert.deepEqual(res, { action: "replied", reason: "no_session" });
-    assert.equal(ran, false);
-    assert.match(messages[0].payload.content, /no persisted pi session/);
+	await withTempDir(async (dir) => {
+		const { api, messages } = fakeApi();
+		let ran = false;
+		const deps = {
+			api,
+			config: { allowedUserIds: ["u1"] },
+			threads: threadSetup(dir, { sessionPath: null }),
+			stderr: quiet,
+			runPi: async () => {
+				ran = true;
+				return { code: 0, stdout: "x" };
+			},
+		};
+		const res = await handleMessageCreate(msg("hi"), deps);
+		assert.deepEqual(res, { action: "replied", reason: "no_session" });
+		assert.equal(ran, false);
+		assert.match(messages[0].payload.content, /no persisted pi session/);
 
-    const missing = threadSetup(dir, { sessionPath: join(dir, "gone.jsonl") });
-    const res2 = await handleMessageCreate(msg("hi"), { ...deps, threads: missing });
-    assert.deepEqual(res2, { action: "replied", reason: "no_session" });
-  });
+		const missing = threadSetup(dir, { sessionPath: join(dir, "gone.jsonl") });
+		const res2 = await handleMessageCreate(msg("hi"), {
+			...deps,
+			threads: missing,
+		});
+		assert.deepEqual(res2, { action: "replied", reason: "no_session" });
+	});
 });
 
 test("handleMessageCreate serializes two concurrent messages in the same thread", async () => {
-  await withTempDir(async (dir) => {
-    const { api } = fakeApi();
-    const order: string[] = [];
-    let active = 0;
-    let maxActive = 0;
-    const deps = {
-      api,
-      config: { allowedUserIds: ["u1"] },
-      threads: threadSetup(dir),
-      stderr: quiet,
-      queues: new Map(),
-      runPi: async ({ args }: any) => {
-        const tag = args[args.length - 1].split("User follow-up:")[1].trim();
-        active++;
-        maxActive = Math.max(maxActive, active);
-        order.push(`start:${tag}`);
-        await new Promise((r) => setTimeout(r, 25));
-        order.push(`end:${tag}`);
-        active--;
-        return { code: 0, stdout: "ok" };
-      },
-    };
-    await Promise.all([
-      handleMessageCreate(msg("first"), deps),
-      handleMessageCreate(msg("second"), deps),
-    ]);
-    assert.equal(maxActive, 1, "never two pi runs on one session");
-    assert.deepEqual(order, ["start:first", "end:first", "start:second", "end:second"]);
-  });
+	await withTempDir(async (dir) => {
+		const { api } = fakeApi();
+		const order: string[] = [];
+		let active = 0;
+		let maxActive = 0;
+		const deps = {
+			api,
+			config: { allowedUserIds: ["u1"] },
+			threads: threadSetup(dir),
+			stderr: quiet,
+			queues: new Map(),
+			runPi: async ({ args }: any) => {
+				const tag = args[args.length - 1].split("User follow-up:")[1].trim();
+				active++;
+				maxActive = Math.max(maxActive, active);
+				order.push(`start:${tag}`);
+				await new Promise((r) => setTimeout(r, 25));
+				order.push(`end:${tag}`);
+				active--;
+				return { code: 0, stdout: "ok" };
+			},
+		};
+		await Promise.all([
+			handleMessageCreate(msg("first"), deps),
+			handleMessageCreate(msg("second"), deps),
+		]);
+		assert.equal(maxActive, 1, "never two pi runs on one session");
+		assert.deepEqual(order, [
+			"start:first",
+			"end:first",
+			"start:second",
+			"end:second",
+		]);
+	});
 });
 
 test("handleMessageCreate invokes pi with the session, read-only tools, no skills and a guardrail", async () => {
-  await withTempDir(async (dir) => {
-    const { api, messages, typing } = fakeApi();
-    const threads = threadSetup(dir, { model: "pi-model" });
-    let spec: any = null;
-    const deps = {
-      api,
-      config: { allowedUserIds: ["u1"], replyTimeoutMs: 5000 },
-      threads,
-      stderr: quiet,
-      piBin: "/opt/pi",
-      runPi: async (s: any) => { spec = s; return { code: 0, stdout: "The answer." }; },
-    };
-    const res = await handleMessageCreate(msg("what changed?"), deps);
-    assert.equal((res as any).action, "replied");
-    assert.equal(spec.bin, "/opt/pi");
-    assert.equal(spec.cwd, dir);
-    assert.equal(spec.timeoutMs, 5000);
-    const args: string[] = spec.args;
-    assert.equal(args[0], "--session");
-    assert.equal(args[1], threads.t1.sessionPath);
-    assert.ok(args.includes("--tools"));
-    assert.equal(args[args.indexOf("--tools") + 1], "read,bash");
-    assert.ok(args.includes("--no-skills"));
-    assert.ok(args.includes("--model"));
-    assert.equal(args[args.indexOf("--model") + 1], "pi-model");
-    assert.equal(args[args.length - 2], "-p");
-    assert.ok(args[args.length - 1].includes(READ_ONLY_GUARDRAIL));
-    assert.match(args[args.length - 1], /never|NEVER/i);
-    assert.match(args[args.length - 1], /what changed\?/);
-    assert.equal(messages[0].payload.content, "The answer.");
-    assert.ok(typing.includes("t1"), "typing indicator sent");
-  });
+	await withTempDir(async (dir) => {
+		const { api, messages, typing } = fakeApi();
+		const threads = threadSetup(dir, { model: "pi-model" });
+		let spec: any = null;
+		const deps = {
+			api,
+			config: { allowedUserIds: ["u1"], replyTimeoutMs: 5000 },
+			threads,
+			stderr: quiet,
+			piBin: "/opt/pi",
+			runPi: async (s: any) => {
+				spec = s;
+				return { code: 0, stdout: "The answer." };
+			},
+		};
+		const res = await handleMessageCreate(msg("what changed?"), deps);
+		assert.equal((res as any).action, "replied");
+		assert.equal(spec.bin, "/opt/pi");
+		assert.equal(spec.cwd, dir);
+		assert.equal(spec.timeoutMs, 5000);
+		const args: string[] = spec.args;
+		assert.equal(args[0], "--session");
+		assert.equal(args[1], threads.t1.sessionPath);
+		assert.ok(args.includes("--tools"));
+		assert.equal(args[args.indexOf("--tools") + 1], "read,bash");
+		assert.ok(args.includes("--no-skills"));
+		assert.ok(args.includes("--model"));
+		assert.equal(args[args.indexOf("--model") + 1], "pi-model");
+		assert.equal(args[args.length - 2], "-p");
+		assert.ok(args[args.length - 1].includes(READ_ONLY_GUARDRAIL));
+		assert.match(args[args.length - 1], /never|NEVER/i);
+		assert.match(args[args.length - 1], /what changed\?/);
+		assert.equal(messages[0].payload.content, "The answer.");
+		assert.ok(typing.includes("t1"), "typing indicator sent");
+	});
 });
 
 test("handleMessageCreate chunks a long pi answer into several messages", async () => {
-  await withTempDir(async (dir) => {
-    const { api, messages } = fakeApi();
-    const deps = {
-      api,
-      config: { allowedUserIds: ["u1"] },
-      threads: threadSetup(dir),
-      stderr: quiet,
-      piBin: "/opt/pi",
-      runPi: async () => ({
-        code: 0,
-        stdout: Array.from({ length: 300 }, (_, i) => `line ${i} ${"x".repeat(20)}`).join("\n"),
-      }),
-    };
-    const res: any = await handleMessageCreate(msg("long"), deps);
-    assert.ok(res.chunks >= 4, `posted ${res.chunks} chunks`);
-    assert.equal(messages.length, res.chunks);
-    for (const m of messages) assert.ok(m.payload.content.length <= 1950);
-    assert.match(messages[0].payload.content, /^line 0 /);
-    assert.match(messages[messages.length - 1].payload.content, /line 299/);
-  });
+	await withTempDir(async (dir) => {
+		const { api, messages } = fakeApi();
+		const deps = {
+			api,
+			config: { allowedUserIds: ["u1"] },
+			threads: threadSetup(dir),
+			stderr: quiet,
+			piBin: "/opt/pi",
+			runPi: async () => ({
+				code: 0,
+				stdout: Array.from(
+					{ length: 300 },
+					(_, i) => `line ${i} ${"x".repeat(20)}`,
+				).join("\n"),
+			}),
+		};
+		const res: any = await handleMessageCreate(msg("long"), deps);
+		assert.ok(res.chunks >= 4, `posted ${res.chunks} chunks`);
+		assert.equal(messages.length, res.chunks);
+		for (const m of messages) assert.ok(m.payload.content.length <= 1950);
+		assert.match(messages[0].payload.content, /^line 0 /);
+		assert.match(messages[messages.length - 1].payload.content, /line 299/);
+	});
 });
 
 test("handleMessageCreate posts a concise error when pi fails or times out", async () => {
-  await withTempDir(async (dir) => {
-    const { api, messages } = fakeApi();
-    const deps = {
-      api,
-      config: { allowedUserIds: ["u1"], replyTimeoutMs: 1234 },
-      threads: threadSetup(dir),
-      stderr: quiet,
-      piBin: "/opt/pi",
-      runPi: async () => ({ code: 124, timedOut: true, stdout: "", stderr: "" }),
-    };
-    await handleMessageCreate(msg("hi"), deps);
-    assert.match(messages[0].payload.content, /did not finish within 1s/);
+	await withTempDir(async (dir) => {
+		const { api, messages } = fakeApi();
+		const deps = {
+			api,
+			config: { allowedUserIds: ["u1"], replyTimeoutMs: 1234 },
+			threads: threadSetup(dir),
+			stderr: quiet,
+			piBin: "/opt/pi",
+			runPi: async () => ({
+				code: 124,
+				timedOut: true,
+				stdout: "",
+				stderr: "",
+			}),
+		};
+		await handleMessageCreate(msg("hi"), deps);
+		assert.match(messages[0].payload.content, /did not finish within 1s/);
 
-    const failing = { ...deps, runPi: async () => ({ code: 2, stdout: "", stderr: "boom" }) };
-    await handleMessageCreate(msg("hi"), failing);
-    assert.match(messages[1].payload.content, /exited with code 2/);
-    assert.match(messages[1].payload.content, /boom/);
-  });
+		const failing = {
+			...deps,
+			runPi: async () => ({ code: 2, stdout: "", stderr: "boom" }),
+		};
+		await handleMessageCreate(msg("hi"), failing);
+		assert.match(messages[1].payload.content, /exited with code 2/);
+		assert.match(messages[1].payload.content, /boom/);
+	});
 });
 
 test("buildFollowupPrompt wraps the message in the read-only guardrail", () => {
-  const prompt = buildFollowupPrompt("  summarise please  ");
-  assert.ok(prompt.startsWith(READ_ONLY_GUARDRAIL));
-  assert.match(prompt, /User follow-up:\nsummarise please$/);
-  assert.match(prompt, /NEVER modify/i);
-  assert.equal(DISCORD_INTENTS, 33281);
+	const prompt = buildFollowupPrompt("  summarise please  ");
+	assert.ok(prompt.startsWith(READ_ONLY_GUARDRAIL));
+	assert.match(prompt, /User follow-up:\nsummarise please$/);
+	assert.match(prompt, /NEVER modify/i);
+	assert.equal(DISCORD_INTENTS, 33281);
 });
 
 // ─── CLI init + systemd ────────────────────────────────────────────────
 
 test("discord init creates a 0600 template and never overwrites an existing config", async () => {
-  await withTempDir(async (dir) => {
-    const saved = process.env.PI_TICK_DATA_DIR;
-    process.env.PI_TICK_DATA_DIR = dir;
-    try {
-      const out = capture();
-      assert.equal(await cmdDiscord(["init"], { stdout: out.stream, stderr: quiet }), 0);
-      const path = discordConfigPath(dir);
-      assert.equal(statSync(path).mode & 0o777, 0o600);
-      const created = JSON.parse(readFileSync(path, "utf8"));
-      assert.deepEqual(created, DISCORD_CONFIG_TEMPLATE);
+	await withTempDir(async (dir) => {
+		const saved = process.env.PI_TICK_DATA_DIR;
+		process.env.PI_TICK_DATA_DIR = dir;
+		try {
+			const out = capture();
+			assert.equal(
+				await cmdDiscord(["init"], { stdout: out.stream, stderr: quiet }),
+				0,
+			);
+			const path = discordConfigPath(dir);
+			assert.equal(statSync(path).mode & 0o777, 0o600);
+			const created = JSON.parse(readFileSync(path, "utf8"));
+			assert.deepEqual(created, DISCORD_CONFIG_TEMPLATE);
 
-      // A user's edit survives a second init.
-      writeFileSync(path, JSON.stringify({ botToken: "tok", defaultChannelId: "42" }, null, 2) + "\n");
-      assert.equal(await cmdDiscord(["init"], { stdout: quiet, stderr: quiet }), 0);
-      assert.equal(JSON.parse(readFileSync(path, "utf8")).defaultChannelId, "42");
-      assert.match(readFileSync(path, "utf8"), /"tok"/);
-      assert.equal(statSync(path).mode & 0o777, 0o600);
-    } finally {
-      if (saved === undefined) delete process.env.PI_TICK_DATA_DIR;
-      else process.env.PI_TICK_DATA_DIR = saved;
-    }
-  });
+			// A user's edit survives a second init.
+			writeFileSync(
+				path,
+				JSON.stringify({ botToken: "tok", defaultChannelId: "42" }, null, 2) +
+					"\n",
+			);
+			assert.equal(
+				await cmdDiscord(["init"], { stdout: quiet, stderr: quiet }),
+				0,
+			);
+			assert.equal(
+				JSON.parse(readFileSync(path, "utf8")).defaultChannelId,
+				"42",
+			);
+			assert.match(readFileSync(path, "utf8"), /"tok"/);
+			assert.equal(statSync(path).mode & 0o777, 0o600);
+		} finally {
+			if (saved === undefined) delete process.env.PI_TICK_DATA_DIR;
+			else process.env.PI_TICK_DATA_DIR = saved;
+		}
+	});
 });
 
 test("discord init setup text points at the notifier hook and the token env var", async () => {
-  await withTempDir(async (dir) => {
-    const saved = process.env.PI_TICK_DATA_DIR;
-    process.env.PI_TICK_DATA_DIR = dir;
-    try {
-      const out = capture();
-      await cmdDiscord(["init"], { stdout: out.stream, stderr: quiet });
-      assert.match(out.text(), /--on-complete ~\/\.pi\/agent\/tick\/pi-tick-discord-notify/);
-      assert.match(out.text(), /PI_TICK_DISCORD_TOKEN/);
-      assert.match(out.text(), /MESSAGE CONTENT/);
-    } finally {
-      if (saved === undefined) delete process.env.PI_TICK_DATA_DIR;
-      else process.env.PI_TICK_DATA_DIR = saved;
-    }
-  });
+	await withTempDir(async (dir) => {
+		const saved = process.env.PI_TICK_DATA_DIR;
+		process.env.PI_TICK_DATA_DIR = dir;
+		try {
+			const out = capture();
+			await cmdDiscord(["init"], { stdout: out.stream, stderr: quiet });
+			assert.match(
+				out.text(),
+				/--on-complete ~\/\.pi\/agent\/tick\/pi-tick-discord-notify/,
+			);
+			assert.match(out.text(), /PI_TICK_DISCORD_TOKEN/);
+			assert.match(out.text(), /MESSAGE CONTENT/);
+		} finally {
+			if (saved === undefined) delete process.env.PI_TICK_DATA_DIR;
+			else process.env.PI_TICK_DATA_DIR = saved;
+		}
+	});
 });
 
 test("discord systemd unit runs the foreground bot with a restart policy", () => {
-  const rendered = renderDiscordService({
-    nodePath: "/usr/bin/node",
-    cliPath: "/home/u/.pi/agent/tick/pi-tick.mjs",
-    dataDir: "/home/u/.pi/agent/tick",
-    envPath: "/usr/local/bin:/usr/bin:/bin",
-  });
-  assert.ok(rendered.service);
-  const unit = rendered.service!;
-  assert.match(unit, /^\[Unit\]/);
-  assert.match(unit, /^\[Service\]/m);
-  assert.match(unit, /^Type=simple$/m);
-  assert.match(unit, /^Restart=on-failure$/m);
-  assert.match(unit, /^RestartSec=5$/m);
-  assert.match(unit, /^Environment="PATH=\/usr\/local\/bin:\/usr\/bin:\/bin"$/m);
-  assert.match(unit, /^Environment="PI_TICK_DATA_DIR=\/home\/u\/\.pi\/agent\/tick"$/m);
-  assert.match(unit, /^ExecStart="\/usr\/bin\/node" "\/home\/u\/\.pi\/agent\/tick\/pi-tick\.mjs" "discord" "bot"$/m);
-  assert.match(unit, /^WantedBy=default\.target$/m);
-  assert.equal(rendered.path, discordServicePath());
+	const rendered = renderDiscordService({
+		nodePath: "/usr/bin/node",
+		cliPath: "/home/u/.pi/agent/tick/pi-tick.mjs",
+		dataDir: "/home/u/.pi/agent/tick",
+		envPath: "/usr/local/bin:/usr/bin:/bin",
+	});
+	assert.ok(rendered.service);
+	const unit = rendered.service!;
+	assert.match(unit, /^\[Unit\]/);
+	assert.match(unit, /^\[Service\]/m);
+	assert.match(unit, /^Type=simple$/m);
+	assert.match(unit, /^Restart=on-failure$/m);
+	assert.match(unit, /^RestartSec=5$/m);
+	assert.match(
+		unit,
+		/^Environment="PATH=\/usr\/local\/bin:\/usr\/bin:\/bin"$/m,
+	);
+	assert.match(
+		unit,
+		/^Environment="PI_TICK_DATA_DIR=\/home\/u\/\.pi\/agent\/tick"$/m,
+	);
+	assert.match(
+		unit,
+		/^ExecStart="\/usr\/bin\/node" "\/home\/u\/\.pi\/agent\/tick\/pi-tick\.mjs" "discord" "bot"$/m,
+	);
+	assert.match(unit, /^WantedBy=default\.target$/m);
+	assert.equal(rendered.path, discordServicePath());
 });
 
 test("discord systemd rendering refuses a value a unit file cannot hold", () => {
-  const bad = renderDiscordService({
-    nodePath: "/usr/bin/node",
-    cliPath: "/opt/pi-tick.mjs",
-    dataDir: "/home/u/.pi/agent/tick\nExecStart=/bin/evil",
-  });
-  assert.ok(bad.error);
-  assert.match(bad.error!, /newline/);
+	const bad = renderDiscordService({
+		nodePath: "/usr/bin/node",
+		cliPath: "/opt/pi-tick.mjs",
+		dataDir: "/home/u/.pi/agent/tick\nExecStart=/bin/evil",
+	});
+	assert.ok(bad.error);
+	assert.match(bad.error!, /newline/);
 });
 
 test("installBundle installs an executable pi-tick-discord-notify hook", async () => {
-  await withTempDir(async (dir) => {
-    const data = join(dir, "data");
-    const res = await installBundle({ dataDir: data, version: "1.2.3" });
-    assert.ok(res.ok, JSON.stringify(res));
-    const hook = join(data, "pi-tick-discord-notify");
-    assert.ok(existsSync(hook), "hook installed next to the shim");
-    assert.equal(statSync(hook).mode & 0o777, 0o755);
-    const source = readFileSync(hook, "utf8");
-    assert.match(source, /^#!\/usr\/bin\/env node\n/);
-    assert.match(source, /"discord", "notify"/);
-    // A re-sync leaves the hook byte-identical.
-    const before = readFileSync(hook, "utf8");
-    await installBundle({ dataDir: data, version: "1.2.3" });
-    assert.equal(readFileSync(hook, "utf8"), before);
-  });
+	await withTempDir(async (dir) => {
+		const data = join(dir, "data");
+		const res = await installBundle({ dataDir: data, version: "1.2.3" });
+		assert.ok(res.ok, JSON.stringify(res));
+		const hook = join(data, "pi-tick-discord-notify");
+		assert.ok(existsSync(hook), "hook installed next to the shim");
+		assert.equal(statSync(hook).mode & 0o777, 0o755);
+		const source = readFileSync(hook, "utf8");
+		assert.match(source, /^#!\/usr\/bin\/env node\n/);
+		assert.match(source, /"discord", "notify"/);
+		// A re-sync leaves the hook byte-identical.
+		const before = readFileSync(hook, "utf8");
+		await installBundle({ dataDir: data, version: "1.2.3" });
+		assert.equal(readFileSync(hook, "utf8"), before);
+	});
 });
