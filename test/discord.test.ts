@@ -21,8 +21,12 @@ import { withTempDir } from "./_helpers.ts";
 import {
 	chunkMessage,
 	loadThreads,
+	loadDaily,
+	pruneDaily,
+	upsertDailyEntry,
 	resolveChannelId,
 	DISCORD_THREADS_MAX,
+	DISCORD_DAILY_KEEP_DAYS,
 	DISCORD_CONFIG_TEMPLATE,
 	discordConfigPath,
 } from "../extensions/tick/bin/discord/config.mjs";
@@ -37,6 +41,8 @@ import {
 	buildReportLinks,
 	threadName,
 	buildEmbed,
+	buildDailyEmbed,
+	dailyLine,
 } from "../extensions/tick/bin/discord/format.mjs";
 import { createDiscordApi } from "../extensions/tick/bin/discord/api.mjs";
 import { notifyRun } from "../extensions/tick/bin/discord/notify.mjs";
@@ -925,6 +931,340 @@ test("notifyRun honours PI_TICK_DISCORD_TOKEN over an empty file token", async (
 			if (saved === undefined) delete process.env.PI_TICK_DISCORD_TOKEN;
 			else process.env.PI_TICK_DISCORD_TOKEN = saved;
 		}
+	});
+});
+
+// ─── daily digest ──────────────────────────────────────────────────────
+
+const dailyEntry = (over: Record<string, unknown> = {}) => ({
+	runId: "run1",
+	jobId: "tech-watchlist",
+	time: "09:45",
+	severity: "ok",
+	reportUrl: "https://reports.example.com/tech-watchlist/report.html",
+	...over,
+});
+
+test("buildDailyEmbed titles the day, counts the runs and links the HTML report", () => {
+	const embed = buildDailyEmbed("2026-01-02", [dailyEntry()]);
+	assert.equal(embed.title, "📅 2026-01-02");
+	assert.equal(embed.color, SEVERITY_COLORS.ok);
+	assert.equal(embed.footer.text, "1 corrida(s)");
+	assert.equal(
+		embed.description,
+		"✅ 09:45 · **tech-watchlist** — [HTML](https://reports.example.com/tech-watchlist/report.html)",
+	);
+
+	// No report -> the line keeps its time and job but grows no dead link.
+	const bare = buildDailyEmbed("2026-01-02", [
+		dailyEntry({ reportUrl: null, jobId: "cleanup" }),
+	]);
+	assert.equal(bare.description, "✅ 09:45 · **cleanup**");
+	assert.equal(bare.footer.text, "1 corrida(s)");
+
+	// An empty day still renders a valid embed.
+	const empty = buildDailyEmbed("2026-01-02", []);
+	assert.equal(empty.color, SEVERITY_COLORS.ok);
+	assert.equal(empty.footer.text, "0 corrida(s)");
+	assert.ok(empty.description.length > 0);
+});
+
+test("buildDailyEmbed escalates the colour ok -> warn -> error", () => {
+	const day = (severities: string[]) =>
+		buildDailyEmbed(
+			"2026-01-02",
+			severities.map((severity, i) =>
+				dailyEntry({ runId: `run${i}`, severity, time: `0${i}:00` }),
+			),
+		);
+	assert.equal(day(["ok", "ok"]).color, SEVERITY_COLORS.ok);
+	assert.equal(day(["ok", "warn"]).color, SEVERITY_COLORS.warn);
+	assert.equal(day(["warn", "error"]).color, SEVERITY_COLORS.error);
+	assert.equal(day(["ok", "error"]).color, SEVERITY_COLORS.error);
+	// Icons follow the per-run severity, not the day colour.
+	assert.match(day(["ok", "warn"]).description, /✅ 00:00 · \*\*tech-watchlist\*\*/);
+	assert.match(day(["ok", "warn"]).description, /⚠️ 01:00 · \*\*tech-watchlist\*\*/);
+	assert.match(day(["ok", "error"]).description, /❌ 01:00 · \*\*tech-watchlist\*\*/);
+});
+
+test("buildDailyEmbed sorts the lines chronologically", () => {
+	const embed = buildDailyEmbed("2026-01-02", [
+		dailyEntry({ runId: "c", jobId: "late", time: "18:05" }),
+		dailyEntry({ runId: "a", jobId: "early", time: "06:15" }),
+		dailyEntry({ runId: "b", jobId: "noon", time: "12:00" }),
+	]);
+	assert.deepEqual(
+		embed.description.split("\n").map((l: string) => l.split("**")[1]),
+		["early", "noon", "late"],
+	);
+	assert.match(embed.description, /^✅ 06:15 · \*\*early\*\*/);
+	assert.equal(embed.footer.text, "3 corrida(s)");
+	// A full ISO stamp is reduced to HH:MM for the line.
+	assert.equal(
+		dailyLine({ jobId: "j", time: "2026-01-02 07:03:59", severity: "ok" }),
+		"✅ 07:03 · **j**",
+	);
+});
+
+test("upsertDailyEntry replaces a run in place and pruneDaily keeps 14 days", () => {
+	let daily: any = {};
+	daily = upsertDailyEntry(daily, "2026-01-02", dailyEntry(), {
+		channelId: "900",
+	});
+	daily = upsertDailyEntry(
+		daily,
+		"2026-01-02",
+		dailyEntry({ severity: "error" }),
+		{ channelId: "900" },
+	);
+	assert.equal(daily["2026-01-02"].entries.length, 1, "same runId is one line");
+	assert.equal(daily["2026-01-02"].entries[0].severity, "error");
+	daily = upsertDailyEntry(
+		daily,
+		"2026-01-02",
+		dailyEntry({ runId: "run2", time: "10:00" }),
+		{ channelId: "900" },
+	);
+	assert.equal(daily["2026-01-02"].entries.length, 2);
+
+	// A different channel starts a new message instead of editing a stranger's.
+	daily = { ...daily, "2026-01-02": { ...daily["2026-01-02"], messageId: "m1" } };
+	const switched = upsertDailyEntry(daily, "2026-01-02", dailyEntry(), {
+		channelId: "901",
+	});
+	assert.equal(switched["2026-01-02"].messageId, null);
+	assert.equal(switched["2026-01-02"].channelId, "901");
+
+	const many: any = {};
+	for (let i = 0; i < DISCORD_DAILY_KEEP_DAYS + 5; i++) {
+		const day = String(i + 1).padStart(2, "0");
+		many[`2026-01-${day}`] = { channelId: "900", messageId: `m${i}`, entries: [] };
+	}
+	const pruned = pruneDaily(many);
+	assert.equal(Object.keys(pruned).length, DISCORD_DAILY_KEEP_DAYS);
+	assert.ok("2026-01-19" in pruned, "newest day kept");
+	assert.ok(!("2026-01-01" in pruned), "oldest day dropped");
+});
+
+// Fake Discord that separates the per-run notification from the digest call
+// and can fail a PATCH with 404 (message deleted by hand).
+function mockDiscordWithDaily(failPatch404 = 0) {
+	const calls: { method: string; url: string; init: any }[] = [];
+	let patches = 0;
+	const fetchFn = async (url: string, init: any) => {
+		const method = String(init?.method ?? "GET");
+		calls.push({ method, url, init });
+		if (method === "PATCH") {
+			patches++;
+			if (patches <= failPatch404)
+				return jsonResponse({ message: "Unknown Message", code: 10008 }, 404);
+			return jsonResponse({ id: url.split("/").pop() });
+		}
+		if (url.endsWith("/threads")) return jsonResponse({ id: "thread1" });
+		if (/\/channels\/thread1\/messages$/.test(url))
+			return jsonResponse({ id: "welcome1" });
+		return jsonResponse({ id: `msg${calls.length}` });
+	};
+	return { calls, fetchFn };
+}
+
+const dailyCalls = (calls: { method: string; url: string; init: any }[]) =>
+	calls.filter((c) => {
+		if (!c.url.startsWith("https://discord.com/api/v10/channels/900/messages"))
+			return false;
+		if (c.method === "PATCH") return true;
+		try {
+			return /^📅/.test(JSON.parse(c.init.body).embeds?.[0]?.title ?? "");
+		} catch {
+			return false;
+		}
+	});
+
+function dailyRecord(over: Record<string, unknown> = {}) {
+	return {
+		jobId: "tech-watchlist",
+		runId: "run1",
+		exitCode: 0,
+		reason: "exit_code",
+		startedAt: "2026-01-02T12:45:00.000Z",
+		finishedAt: "2026-01-02T12:45:30.000Z",
+		...over,
+	};
+}
+
+test("notifyRun POSTs the daily digest once and PATCHes the same message after", async () => {
+	await withTempDir(async (dir) => {
+		const { calls, fetchFn } = mockDiscordWithDaily();
+		const config = {
+			...DISCORD_CONFIG_TEMPLATE,
+			defaultChannelId: "111",
+			dailyChannelId: "900",
+		};
+
+		assert.equal(
+			await notifyRun(dailyRecord(), {
+				dataDir: dir,
+				config,
+				botToken: "tok",
+				fetchFn,
+				stdout: quiet,
+				stderr: quiet,
+			}),
+			0,
+		);
+		let digest = dailyCalls(calls);
+		assert.equal(digest.length, 1);
+		assert.equal(digest[0].method, "POST");
+		assert.equal(
+			digest[0].url,
+			"https://discord.com/api/v10/channels/900/messages",
+		);
+		let embed = JSON.parse(digest[0].init.body).embeds[0];
+		assert.match(embed.title, /^📅 \d{4}-\d{2}-\d{2}$/);
+		assert.match(embed.description, /✅ \d{2}:\d{2} · \*\*tech-watchlist\*\*/);
+		assert.equal(embed.footer.text, "1 corrida(s)");
+
+		const day = Object.keys(loadDaily({ dataDir: dir }))[0];
+		let state = loadDaily({ dataDir: dir })[day];
+		assert.equal(state.channelId, "900");
+		assert.match(String(state.messageId), /^msg\d+$/);
+		assert.equal(state.entries.length, 1);
+		assert.equal(state.entries[0].runId, "run1");
+		assert.equal(
+			statSync(join(dir, "discord-daily.json")).mode & 0o777,
+			0o600,
+		);
+		const firstMessageId = state.messageId;
+		assert.ok(firstMessageId, "the POSTed message id is remembered");
+
+		// Second run, same day: one new POST for the job channel, one PATCH for
+		// the digest — never a second digest message.
+		calls.length = 0;
+		assert.equal(
+			await notifyRun(dailyRecord({ jobId: "aws-watchlist", runId: "run2" }), {
+				dataDir: dir,
+				config,
+				botToken: "tok",
+				fetchFn,
+				stdout: quiet,
+				stderr: quiet,
+			}),
+			0,
+		);
+		digest = dailyCalls(calls);
+		assert.equal(digest.length, 1);
+		assert.equal(digest[0].method, "PATCH");
+		assert.equal(
+			digest[0].url,
+			`https://discord.com/api/v10/channels/900/messages/${firstMessageId}`,
+		);
+		embed = JSON.parse(digest[0].init.body).embeds[0];
+		assert.equal(embed.footer.text, "2 corrida(s)");
+		assert.match(embed.description, /aws-watchlist/);
+		assert.match(embed.description, /tech-watchlist/);
+
+		// Re-notifying the SAME run updates in place: no duplicate line.
+		calls.length = 0;
+		await notifyRun(dailyRecord(), {
+			dataDir: dir,
+			config,
+			botToken: "tok",
+			fetchFn,
+			stdout: quiet,
+			stderr: quiet,
+		});
+		digest = dailyCalls(calls);
+		assert.equal(digest.length, 1);
+		assert.equal(digest[0].method, "PATCH");
+		embed = JSON.parse(digest[0].init.body).embeds[0];
+		assert.equal(embed.footer.text, "2 corrida(s)");
+		assert.equal(
+			(embed.description.match(/tech-watchlist/g) || []).length,
+			1,
+		);
+		state = loadDaily({ dataDir: dir })[day];
+		assert.equal(state.messageId, firstMessageId);
+	});
+});
+
+test("notifyRun re-POSTs the daily digest when the old message was deleted (404)", async () => {
+	await withTempDir(async (dir) => {
+		const config = {
+			...DISCORD_CONFIG_TEMPLATE,
+			defaultChannelId: "111",
+			dailyChannelId: "900",
+		};
+		const first = mockDiscordWithDaily();
+		const opts = (fetchFn: any) => ({
+			dataDir: dir,
+			config,
+			botToken: "tok",
+			fetchFn,
+			stdout: quiet,
+			stderr: quiet,
+		});
+		await notifyRun(dailyRecord(), opts(first.fetchFn));
+		const day = Object.keys(loadDaily({ dataDir: dir }))[0];
+		const staleId = loadDaily({ dataDir: dir })[day].messageId;
+		assert.ok(staleId);
+
+		const second = mockDiscordWithDaily(1); // first PATCH 404s
+		const stderr = capture();
+		assert.equal(
+			await notifyRun(
+				dailyRecord({ jobId: "aws-watchlist", runId: "run2" }),
+				{ ...opts(second.fetchFn), stderr: stderr.stream },
+			),
+			0,
+		);
+		const digest = dailyCalls(second.calls);
+		assert.deepEqual(
+			digest.map((c) => c.method),
+			["PATCH", "POST"],
+		);
+		assert.match(digest[0].url, new RegExp(`/messages/${staleId}$`));
+		assert.equal(digest[1].url, "https://discord.com/api/v10/channels/900/messages");
+		// The fallback message carries BOTH runs and its new id is stored.
+		const embed = JSON.parse(digest[1].init.body).embeds[0];
+		assert.match(embed.description, /tech-watchlist/);
+		assert.match(embed.description, /aws-watchlist/);
+		const fresh = loadDaily({ dataDir: dir })[day];
+		assert.notEqual(fresh.messageId, staleId);
+		assert.equal(fresh.entries.length, 2);
+		assert.match(stderr.text(), /gone \(404\)/);
+	});
+});
+
+test("notifyRun never fails the notification when the digest update errors", async () => {
+	await withTempDir(async (dir) => {
+		const { calls, fetchFn } = mockDiscord();
+		const stderr = capture();
+		const flaky = async (url: string, init: any) => {
+			if (url.startsWith("https://discord.com/api/v10/channels/900/"))
+				return jsonResponse({ message: "boom" }, 500);
+			return fetchFn(url, init);
+		};
+		const code = await notifyRun(dailyRecord(), {
+			dataDir: dir,
+			config: {
+				...DISCORD_CONFIG_TEMPLATE,
+				defaultChannelId: "111",
+				dailyChannelId: "900",
+			},
+			botToken: "tok",
+			fetchFn: flaky,
+			sleepFn: async () => {},
+			stdout: quiet,
+			stderr: stderr.stream,
+		});
+		assert.equal(code, 0, "the run notification still succeeded");
+		assert.equal(calls.length, 3, "channel post + thread + welcome");
+		assert.match(stderr.text(), /daily digest update failed/);
+		// The entry is kept so the next run retries the whole digest.
+		const day = Object.keys(loadDaily({ dataDir: dir }))[0];
+		const state = loadDaily({ dataDir: dir })[day];
+		assert.equal(state.entries.length, 1);
+		assert.equal(state.messageId, null);
 	});
 });
 

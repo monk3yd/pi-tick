@@ -3,7 +3,8 @@
 // Native fetch only: no discord.js, no node-fetch. The four calls cover the
 // whole integration:
 //
-//   postMessage            POST /channels/:id/messages        (JSON or multipart)
+//   postMessage            POST  /channels/:id/messages        (JSON or multipart)
+//   editMessage            PATCH /channels/:id/messages/:mid   (live daily digest)
 //   createThreadFromMessage POST /channels/:id/messages/:id/threads
 //   sendTyping             POST /channels/:id/typing
 //   getGatewayBot          GET  /gateway/bot                 (WebSocket URL)
@@ -152,6 +153,11 @@ export function createDiscordApi(opts = {}) {
         }
         : payload;
       return request("POST", `/channels/${channelId}/messages`, body);
+    },
+    // Edit a message the bot already posted. A 404 here means the message was
+    // deleted by hand, which callers treat as "post a fresh one".
+    editMessage(channelId, messageId, payload) {
+      return request("PATCH", `/channels/${channelId}/messages/${messageId}`, payload);
     },
     createThreadFromMessage(channelId, messageId, name, opts2 = {}) {
       return request("POST", `/channels/${channelId}/messages/${messageId}/threads`, {

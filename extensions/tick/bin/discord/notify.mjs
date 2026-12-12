@@ -13,6 +13,11 @@
 //   5. create a public thread off that message and remember it in
 //      discord-threads.json, so the Gateway bot can accept replies
 //   6. post a short welcome line that says whether follow-up is enabled
+//   7. when dailyChannelId is set, upsert this run into the ONE live daily
+//      digest message in that channel (discord-daily.json): the first run of
+//      the day POSTs it, every later run PATCHes the same message. Pure
+//      formatting, zero LLM cost, no message spam. A failure here only logs a
+//      warning: the per-run notification is already delivered.
 //
 // A failure here must never fail the job: callback.mjs captures stdout/stderr
 // into <jobId>.callback.log and records the hook's exit status alongside a run
@@ -27,11 +32,15 @@ import { dataDir as defaultDataDir } from "../paths.mjs";
 import { createDiscordApi, DiscordApiError } from "./api.mjs";
 import {
   addThread,
+  loadDaily,
   loadDiscordConfig,
   loadThreads,
   resolveChannelId,
+  saveDaily,
+  upsertDailyEntry,
 } from "./config.mjs";
 import {
+  buildDailyEmbed,
   buildEmbed,
   buildReportLinks,
   discoverArtifact,
@@ -97,6 +106,79 @@ function lookupJob(jobId, dir) {
   } catch {
     return null;
   }
+}
+
+// Local-time day bucket + HH:MM for a run record. Uses the record's own
+// timestamp (finishedAt, then startedAt) so a run that finished at 23:59 lands
+// in its own day even when the hook runs a second later; the wall clock is
+// only a fallback for records that carry neither field.
+function localStamp(iso, fallbackMs) {
+  const date = new Date(iso || fallbackMs);
+  if (Number.isNaN(date.getTime())) return null;
+  const pad = (n) => String(n).padStart(2, "0");
+  return {
+    dateKey: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
+    time: `${pad(date.getHours())}:${pad(date.getMinutes())}`,
+  };
+}
+
+// Keep the single live digest message in sync with today's runs. State lives in
+// discord-daily.json:
+//
+//   { "2026-01-02": { channelId, messageId, entries: [{ runId, ... }] } }
+//
+// The message is POSTed once and PATCHed afterwards; a 404 means someone
+// deleted it by hand, so we post a fresh one and remember the new id. Returns
+// the day bucket it wrote, or null when the record has no usable timestamp.
+async function updateDailyDigest({ api, channelId, record, severity, reportUrl, opts, stderr }) {
+  const stamp = localStamp(record.finishedAt || record.startedAt, opts.now ?? Date.now());
+  if (!stamp) return null;
+
+  const state = loadDaily({ dataDir: opts.dataDir });
+  const previous = state[stamp.dateKey] ?? null;
+  const next = upsertDailyEntry(
+    state,
+    stamp.dateKey,
+    {
+      runId: record.runId ?? null,
+      jobId: record.jobId ?? null,
+      time: stamp.time,
+      severity,
+      reportUrl: reportUrl ?? null,
+    },
+    { channelId },
+  );
+  const bucket = next[stamp.dateKey];
+  const payload = {
+    embeds: [buildDailyEmbed(stamp.dateKey, bucket.entries)],
+    allowed_mentions: { parse: [] },
+  };
+
+  // Persist the entry before touching the network: a failed POST must not lose
+  // the run, and the next run's upsert-by-runId keeps it a single line.
+  saveDaily(next, { dataDir: opts.dataDir });
+
+  let messageId = bucket.messageId && bucket.channelId === channelId ? bucket.messageId : null;
+  if (messageId) {
+    try {
+      await api.editMessage(channelId, messageId, payload);
+    } catch (err) {
+      if (err?.status !== 404) throw err;
+      stderr.write(`pi-tick discord: daily digest message ${messageId} is gone (404); posting a new one\n`);
+      messageId = null;
+    }
+  }
+  if (!messageId) {
+    const message = await api.postMessage(channelId, payload);
+    messageId = message?.id ?? null;
+  }
+  if (messageId && messageId !== previous?.messageId) {
+    saveDaily(
+      { ...next, [stamp.dateKey]: { ...next[stamp.dateKey], messageId, channelId } },
+      { dataDir: opts.dataDir },
+    );
+  }
+  return next[stamp.dateKey];
 }
 
 export async function notifyRun(record, opts = {}) {
@@ -204,6 +286,23 @@ export async function notifyRun(record, opts = {}) {
     });
     if (!opts.quiet) {
       stdout.write(`discord: notified ${record.jobId ?? "?"} run ${record.runId ?? "?"} in channel ${channelId} (thread ${thread.id})\n`);
+    }
+
+    // The digest is a convenience, never a reason to lose the notification.
+    if (loaded.config.dailyChannelId) {
+      try {
+        await updateDailyDigest({
+          api,
+          channelId: loaded.config.dailyChannelId,
+          record,
+          severity,
+          reportUrl: links.htmlUrl || links.mdUrl || null,
+          opts,
+          stderr,
+        });
+      } catch (err) {
+        stderr.write(`pi-tick discord: daily digest update failed: ${err?.message || err}; the notification was already posted\n`);
+      }
     }
     return 0;
   } catch (err) {

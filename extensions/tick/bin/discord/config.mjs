@@ -3,6 +3,7 @@
 //
 //   <dataDir>/discord.json          settings (`0600`, never overwritten by init)
 //   <dataDir>/discord-threads.json  threadId -> run/session state (`0600`)
+//   <dataDir>/discord-daily.json    YYYY-MM-DD -> live daily-digest state (`0600`)
 //
 // `botToken` may also come from PI_TICK_DISCORD_TOKEN (systemd
 // EnvironmentFile), which wins over the file. Nothing in this module ever
@@ -32,6 +33,11 @@ import { dataDir as defaultDataDir } from "../paths.mjs";
 // simply stops accepting follow-ups (the bot ignores unknown thread ids).
 export const DISCORD_THREADS_MAX = 500;
 
+// discord-daily.json keeps one bucket per day. Only the current day is ever
+// edited; the rest exist so a late-arriving run can still be added to
+// yesterday's digest, and so nothing grows without bound.
+export const DISCORD_DAILY_KEEP_DAYS = 14;
+
 // The template `pi-tick discord init` writes. Every key is present so a user
 // can see what is configurable without reading the docs.
 export const DISCORD_CONFIG_TEMPLATE = {
@@ -52,6 +58,10 @@ export const DISCORD_CONFIG_TEMPLATE = {
   // report can be synced to the web viewer the link points at. Failure is
   // non-fatal (one warning on stderr, the notification still posts).
   syncCommand: "",
+  // Channel that holds ONE live daily digest message, edited on every run so
+  // it always lists today's runs (zero LLM cost, no message spam). Empty
+  // disables the digest entirely.
+  dailyChannelId: "",
 };
 
 // Strip trailing slashes so `${base}/${jobId}/${name}` never doubles them.
@@ -65,6 +75,10 @@ export function discordConfigPath(dir = defaultDataDir()) {
 
 export function discordThreadsPath(dir = defaultDataDir()) {
   return join(dir, "discord-threads.json");
+}
+
+export function discordDailyPath(dir = defaultDataDir()) {
+  return join(dir, "discord-daily.json");
 }
 
 function readJson(path) {
@@ -117,6 +131,7 @@ export function loadDiscordConfig(opts = {}) {
       ? raw.attachHtml
       : normalizeReportBaseUrl(raw.reportBaseUrl).length === 0,
     syncCommand: typeof raw.syncCommand === "string" ? raw.syncCommand.trim() : "",
+    dailyChannelId: typeof raw.dailyChannelId === "string" ? raw.dailyChannelId.trim() : "",
   };
   const envToken = String(process.env.PI_TICK_DISCORD_TOKEN || "").trim();
   const fileToken = typeof config.botToken === "string" ? config.botToken.trim() : "";
@@ -216,6 +231,78 @@ export function saveThreads(threads, opts = {}) {
   const path = discordThreadsPath(opts.dataDir);
   writeJson0600(path, pruneThreads(threads));
   return path;
+}
+
+// ─── daily digest state (discord-daily.json) ───────────────────────────────
+//
+// {
+//   "2026-01-02": {
+//     channelId: "...",
+//     messageId: "...",          // null until the first POST lands
+//     entries: [{ runId, jobId, time, severity, reportUrl }]
+//   }
+// }
+//
+// Read/merge helpers are pure; only saveDaily() touches the disk.
+function isDateKey(key) {
+  return typeof key === "string" && /^\d{4}-\d{2}-\d{2}$/.test(key);
+}
+
+// Keep the `max` newest dates (string sort on YYYY-MM-DD is chronological).
+export function pruneDaily(daily, max = DISCORD_DAILY_KEEP_DAYS) {
+  const entries = Object.entries(daily).filter(([key]) => isDateKey(key));
+  if (entries.length <= max) return Object.fromEntries(entries);
+  entries.sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0));
+  return Object.fromEntries(entries.slice(0, max));
+}
+
+export function loadDaily(opts = {}) {
+  const path = discordDailyPath(opts.dataDir);
+  const { value } = readJson(path);
+  const map = isPlainObject(value) && isPlainObject(value.daily) ? value.daily : value;
+  if (!isPlainObject(map)) return {};
+  const out = {};
+  for (const [key, entry] of Object.entries(map)) {
+    if (!isDateKey(key) || !isPlainObject(entry)) continue;
+    out[key] = {
+      channelId: entry.channelId == null ? null : String(entry.channelId),
+      messageId: entry.messageId == null ? null : String(entry.messageId),
+      entries: Array.isArray(entry.entries)
+        ? entry.entries.filter((e) => isPlainObject(e)).map((e) => ({
+          runId: e.runId == null ? null : String(e.runId),
+          jobId: e.jobId == null ? null : String(e.jobId),
+          time: typeof e.time === "string" ? e.time : "",
+          severity: typeof e.severity === "string" ? e.severity : "ok",
+          reportUrl: typeof e.reportUrl === "string" && e.reportUrl ? e.reportUrl : null,
+        }))
+        : [],
+    };
+  }
+  return out;
+}
+
+export function saveDaily(daily, opts = {}) {
+  const path = discordDailyPath(opts.dataDir);
+  writeJson0600(path, pruneDaily(daily));
+  return path;
+}
+
+// Upsert `entry` into `daily[dateKey]` by runId, so notifying the same run
+// twice (a manual re-notify, a retry of the hook) updates one line instead of
+// adding a duplicate. Returns a new map; nothing is written.
+export function upsertDailyEntry(daily, dateKey, entry, { channelId = null } = {}) {
+  if (!isDateKey(dateKey)) return daily;
+  const prev = daily[dateKey] ?? { channelId: null, messageId: null, entries: [] };
+  const others = (prev.entries ?? []).filter((e) => !entry?.runId || e.runId !== entry.runId);
+  const next = {
+    channelId: channelId ?? prev.channelId ?? null,
+    // A channel switch starts a new message: the old one is not ours to edit.
+    messageId: channelId != null && prev.channelId != null && channelId !== prev.channelId
+      ? null
+      : prev.messageId ?? null,
+    entries: [...others, entry],
+  };
+  return pruneDaily({ ...daily, [dateKey]: next });
 }
 
 export function addThread(threads, threadId, entry, opts = {}) {

@@ -358,6 +358,65 @@ export function durationLabel(record) {
   return humanizeSeconds(secs);
 }
 
+// ─── daily digest ──────────────────────────────────────────────────────────
+
+// Discord's hard limit is 4096; leave a little room for the trailing ellipsis.
+export const DAILY_DESCRIPTION_MAX = 4000;
+
+// "HH:MM" (or a full "YYYY-MM-DD HH:MM:SS") -> "HH:MM", for chronological sort
+// and display. Anything unparseable is passed through untouched.
+export function dailyTimeOf(entry) {
+  const raw = String(entry?.time ?? "").trim();
+  const hhmm = /(\d{2}:\d{2})(?::\d{2})?\s*$/.exec(raw);
+  return hhmm ? hhmm[1] : raw;
+}
+
+// One line per run: `✅ 09:45 · **job** — [HTML](url)`. The link is the same
+// single report the per-run notification points at (HTML dashboard when the
+// job published one, the .md report otherwise); runs without a report keep a
+// link-free line instead of a dead placeholder.
+export function dailyLine(entry) {
+  const severity = String(entry?.severity ?? "ok");
+  const icon = SEVERITY_ICONS[severity] ?? "•";
+  const time = dailyTimeOf(entry);
+  const job = String(entry?.jobId ?? "?").trim() || "?";
+  const url = typeof entry?.reportUrl === "string" ? entry.reportUrl.trim() : "";
+  const stamp = time ? `${time} · ` : "";
+  return `${icon} ${stamp}**${job}**${url ? ` — [HTML](${url})` : ""}`;
+}
+
+// The one live message in the digest channel. `entries` are the runs already
+// notified today (see notify.mjs); the colour is the worst severity among them
+// so a single failure makes the whole day read as red. Sorted by time so the
+// list reads top-to-bottom like a log.
+export function buildDailyEmbed(dateStr, entries = []) {
+  const list = Array.isArray(entries) ? entries.filter(Boolean) : [];
+  const severities = list.map((e) => String(e?.severity ?? "ok"));
+  const color = severities.includes("error")
+    ? SEVERITY_COLORS.error
+    : severities.includes("warn")
+      ? SEVERITY_COLORS.warn
+      : SEVERITY_COLORS.ok;
+
+  const sorted = [...list].sort((a, b) => {
+    const ta = dailyTimeOf(a);
+    const tb = dailyTimeOf(b);
+    if (ta === tb) return 0;
+    return ta < tb ? -1 : 1;
+  });
+  const description = truncate(
+    sorted.length > 0 ? sorted.map(dailyLine).join("\n") : "_Sin corridas todavía._",
+    DAILY_DESCRIPTION_MAX,
+  );
+
+  return {
+    title: truncate(`📅 ${dateStr}`, 256),
+    color,
+    description,
+    footer: { text: `${list.length} corrida(s)` },
+  };
+}
+
 // The first message inside the new thread. Says plainly whether the thread is
 // a two-way channel for this run or just a notification.
 export function welcomeMessage(entry) {

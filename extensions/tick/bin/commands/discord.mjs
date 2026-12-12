@@ -55,6 +55,9 @@ Config (${"`"}discord.json${"`"}):
                     when reportBaseUrl is empty; set true to force it)
   syncCommand       optional command run in the job cwd before posting, so a
                     fresh report reaches the web viewer first (20s, non-fatal)
+  dailyChannelId    channel that holds ONE live daily digest message: every
+                    run is appended and the same message is edited, so a day
+                    is one message instead of N. Empty = disabled
 
 Attach a job to the notifier:
   pi-tick add <jobId> ... --on-complete ~/.pi/agent/tick/pi-tick-discord-notify
