@@ -235,6 +235,9 @@ async function createJjWorkspace(job, { runId, root }) {
 
   const dir = join(root, job.id, runId);
   const workspaceName = jjWorkspaceNameFor(job.id, runId);
+  if (existsSync(dir)) {
+    return { ok: false, error: `jj workspace directory already exists: ${dir}`, baseSha };
+  }
   try {
     mkdirSync(dirname(dir), { recursive: true, mode: 0o700 });
   } catch (err) {
@@ -242,7 +245,10 @@ async function createJjWorkspace(job, { runId, root }) {
   }
   const add = await jjAsync(["workspace", "add", dir, "--name", workspaceName, "-r", baseSha], { cwd: job.cwd });
   if (!add.ok) {
-    await removeWorktree(job.cwd, dir, { isolate: ISOLATE_JJ_WORKSPACE, workspaceName });
+    // Only remove partial directory if this attempt created it; never forget an existing workspace.
+    if (existsSync(dir)) {
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
     return { ok: false, error: `jj workspace add failed: ${lastMeaningfulLine(add.stderr) || add.message}`.slice(0, 300), baseSha };
   }
   const cwd = relPrefix ? join(dir, relPrefix) : dir;
@@ -295,7 +301,10 @@ export async function createWorktree(job, { runId, root }) {
 // commit. Files, not collapsed directories: the agent's own new files inside a
 // directory setup created are its work.
 export async function snapshotUntracked(dir, isolate = ISOLATE_WORKTREE) {
-  if (isolate === ISOLATE_JJ_WORKSPACE) return [];
+  if (isolate === ISOLATE_JJ_WORKSPACE) {
+    const r = await jjAsync(["diff", "-r", "@", "--name-only"], { cwd: dir });
+    return r.ok ? r.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : [];
+  }
   const r = await gitAsync(["ls-files", "--others", "--exclude-standard", "-z"], { cwd: dir });
   return r.ok ? r.stdout.split("\0").filter(Boolean) : [];
 }
@@ -309,13 +318,20 @@ function parseShortstat(text) {
   };
 }
 
-async function finalizeJjWorkspace(job, { dir, baseSha, runId, reason }) {
+async function finalizeJjWorkspace(job, { dir, baseSha, runId, reason, excludes = [] }) {
   const result = { branch: null, diffstat: null, error: null, keep: false };
   const fail = (what, r) => {
     result.error = `${what}: ${lastMeaningfulLine(r.stderr) || r.message}`.slice(0, 300);
     result.keep = result.branch === null;
   };
   try {
+    // Exclude setup-created files (e.g. copied .env secrets) before snapshotting/saving.
+    if (excludes.length > 0) {
+      const filesets = excludes.map((p) => `root-file:${p}`);
+      const restored = await jjAsync(["restore", "--from", baseSha, "--", ...filesets], { cwd: dir });
+      if (!restored.ok) return (fail("jj restore setup excludes failed", restored), result);
+    }
+
     // Snapshot working copy and inspect commits produced on top of baseSha.
     const status = await jjAsync(["status"], { cwd: dir });
     if (!status.ok) return (fail("jj status failed", status), result);
@@ -362,7 +378,7 @@ async function finalizeJjWorkspace(job, { dir, baseSha, runId, reason }) {
 // could not be saved to a branch, so the worktree must not be removed.
 export async function finalizeWorktree(job, { dir, baseSha, runId, reason, excludes = [] }) {
   if (job.isolate === ISOLATE_JJ_WORKSPACE) {
-    return finalizeJjWorkspace(job, { dir, baseSha, runId, reason });
+    return finalizeJjWorkspace(job, { dir, baseSha, runId, reason, excludes });
   }
   const result = { branch: null, diffstat: null, error: null, keep: false };
   const fail = (what, r) => {
@@ -452,7 +468,9 @@ export async function removeWorktree(repoCwd, dir, { isolate = ISOLATE_WORKTREE,
   const isJj = isolate === ISOLATE_JJ_WORKSPACE || existsSync(join(dir, ".jj"));
   if (isJj) {
     const wsName = workspaceName || jjWorkspaceNameFor(basename(dirname(dir)), basename(dir));
-    await jjAsync(["workspace", "forget", wsName], { cwd: repoCwd });
+    const forgot = await jjAsync(["workspace", "forget", wsName], { cwd: repoCwd });
+    const unregistered = forgot.ok || /No such workspace/i.test(forgot.stderr);
+    if (!unregistered) return false;
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
     try { rmdirSync(dirname(dir)); } catch { /* not empty or gone */ }
     return !existsSync(dir);

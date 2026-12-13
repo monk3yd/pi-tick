@@ -20,9 +20,11 @@ import {
 	finalizeWorktree,
 	ISOLATE_JJ_WORKSPACE,
 	isJjRepo,
+	jjSync,
 	listTickJjBookmarks,
 	removeWorktree,
 	resolveJjCommitSync,
+	snapshotUntracked,
 } from "../extensions/tick/bin/worktree.mjs";
 
 test("validateAgentDir validates absolute existing directory and pi adapter.env injects PI_CODING_AGENT_DIR", () => {
@@ -153,6 +155,116 @@ test("jj-workspace isolation creates workspace, bookmarks changes, and cleans up
 		assert.deepEqual(listTickJjBookmarks(repo, "nightly-fix"), [
 			"tick/nightly-fix/a1b2c3d4",
 		]);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("jj-workspace excludes setup artifacts, preserves existing workspaces on duplicate create, and supports non-colocated jj diff", async () => {
+	const tmp = mkdtempSync(join(tmpdir(), "pi-tick-jj-edge-"));
+	const repo = join(tmp, "repo");
+	const wtRoot = join(tmp, "workspaces");
+	mkdirSync(repo, { recursive: true });
+
+	try {
+		// Explicitly non-colocated jj repo (no .git in working tree)
+		execFileSync("jj", ["git", "init", "--no-colocate", repo], {
+			stdio: "pipe",
+		});
+		execFileSync(
+			"jj",
+			["-R", repo, "config", "set", "--repo", "user.name", "Test"],
+			{ stdio: "pipe" },
+		);
+		execFileSync(
+			"jj",
+			["-R", repo, "config", "set", "--repo", "user.email", "test@example.com"],
+			{ stdio: "pipe" },
+		);
+		writeFileSync(join(repo, "README.md"), "hello\n", "utf8");
+		execFileSync("jj", ["-R", repo, "describe", "-m", "initial"], {
+			stdio: "pipe",
+		});
+		execFileSync("jj", ["-R", repo, "bookmark", "create", "main", "-r", "@"], {
+			stdio: "pipe",
+		});
+		execFileSync("jj", ["-R", repo, "new"], { stdio: "pipe" });
+
+		const job = {
+			id: "sec-job",
+			cwd: repo,
+			isolate: ISOLATE_JJ_WORKSPACE,
+			base: "main",
+		};
+
+		const created = await createWorktree(job, {
+			runId: "11223344",
+			root: wtRoot,
+		});
+		assert.equal(created.ok, true, created.error);
+
+		// Simulate setup creating a secret file, then snapshotUntracked
+		writeFileSync(
+			join(created.cwd, "setup-secret.env"),
+			"TOKEN=secret\n",
+			"utf8",
+		);
+		const excludes = await snapshotUntracked(created.dir, ISOLATE_JJ_WORKSPACE);
+		assert.deepEqual(excludes, ["setup-secret.env"]);
+
+		// Simulate agent creating its own file
+		writeFileSync(join(created.cwd, "agent.txt"), "safe change\n", "utf8");
+
+		// Duplicate createWorktree with same runId must fail WITHOUT deleting existing workspace/files
+		const dup = await createWorktree(job, { runId: "11223344", root: wtRoot });
+		assert.equal(dup.ok, false);
+		assert.equal(existsSync(join(created.cwd, "agent.txt")), true);
+
+		// Finalize with setup excludes -> bookmark contains ONLY agent.txt, NOT setup-secret.env
+		const fin = await finalizeWorktree(job, {
+			dir: created.dir,
+			baseSha: created.baseSha,
+			runId: "11223344",
+			reason: "completed",
+			excludes,
+		});
+		assert.equal(fin.error, null);
+		assert.equal(fin.branch, "tick/sec-job/11223344");
+
+		const diffFiles = jjSync(
+			["diff", "--from", created.baseSha, "--to", fin.branch, "--name-only"],
+			{ cwd: repo },
+		);
+		assert.equal(diffFiles.ok, true);
+		assert.deepEqual(diffFiles.stdout.trim().split("\n"), ["agent.txt"]);
+
+		// Non-colocated jj diff (--git format, used by `show --diff`) works
+		const gitDiff = jjSync(
+			["diff", "--from", created.baseSha, "--to", fin.branch, "--git"],
+			{ cwd: repo },
+		);
+		assert.equal(gitDiff.ok, true);
+		assert.match(gitDiff.stdout, /\+safe change/);
+
+		// removeWorktree with invalid repoCwd must fail instead of silently returning true
+		const badRemove = await removeWorktree(
+			join(tmp, "not-a-repo"),
+			created.dir,
+			{
+				isolate: ISOLATE_JJ_WORKSPACE,
+				workspaceName: created.workspaceName,
+			},
+		);
+		assert.equal(badRemove, false);
+		assert.equal(existsSync(created.dir), true);
+
+		// Valid cleanup succeeds
+		const okRemove = await removeWorktree(repo, created.dir, {
+			isolate: ISOLATE_JJ_WORKSPACE,
+			workspaceName: created.workspaceName,
+		});
+		assert.equal(okRemove, true);
+		assert.equal(existsSync(created.dir), false);
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}

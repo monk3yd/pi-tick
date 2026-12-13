@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { parseFlags } from "../argv.mjs";
 import { fail } from "../errors.mjs";
 import { findJob, loadCatalog, loadConfig } from "../catalog.mjs";
-import { gitSync, worktreeRoot } from "../worktree.mjs";
+import { gitSync, ISOLATE_JJ_WORKSPACE, jjSync, worktreeRoot } from "../worktree.mjs";
 import { validateId } from "../validate.mjs";
 import { retryLine } from "../retry.mjs";
 import { readTail, compareNewestFirst, tailRunLines } from "../format.mjs";
@@ -56,7 +56,9 @@ function showDiff(id, runId, { stdout, stderr }) {
       : `(job '${id}' is not worktree-isolated; --diff needs a job added with --isolate worktree)\n`);
     return 0;
   }
-  const r = gitSync(["diff", "--no-ext-diff", `${rec.baseSha}..${rec.branch}`, "--"], { cwd: job.cwd });
+  const r = job.isolate === ISOLATE_JJ_WORKSPACE
+    ? jjSync(["diff", "--from", rec.baseSha, "--to", rec.branch, "--git"], { cwd: job.cwd })
+    : gitSync(["diff", "--no-ext-diff", `${rec.baseSha}..${rec.branch}`, "--"], { cwd: job.cwd });
   if (!r.ok) fail(`cannot diff ${rec.branch} in ${job.cwd}: ${r.message} (was the branch deleted?)`, 1);
   stderr.write(`pi-tick: run ${rec.runId}: ${rec.branch} (base ${rec.baseRef ?? "?"} ${String(rec.baseSha).slice(0, 12)}) in ${job.cwd}\n`);
   stdout.write(r.stdout);
