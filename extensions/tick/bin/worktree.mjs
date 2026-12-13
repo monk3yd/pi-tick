@@ -325,31 +325,46 @@ async function finalizeJjWorkspace(job, { dir, baseSha, runId, reason, excludes 
     result.keep = result.branch === null;
   };
   try {
-    // Exclude setup-created files (e.g. copied .env secrets) before snapshotting/saving.
-    if (excludes.length > 0) {
-      const filesets = excludes.map((p) => `root-file:${p}`);
-      const restored = await jjAsync(["restore", "--from", baseSha, "--", ...filesets], { cwd: dir });
-      if (!restored.ok) return (fail("jj restore setup excludes failed", restored), result);
-    }
-
-    // Snapshot working copy and inspect commits produced on top of baseSha.
+    // Snapshot working copy first so all workspace edits are materialized in @.
     const status = await jjAsync(["status"], { cwd: dir });
     if (!status.ok) return (fail("jj status failed", status), result);
+
+    // Exclude setup-created files (e.g. copied .env secrets) from EVERY commit in
+    // (baseSha::@) ~ baseSha (not only @), so secrets cannot survive in saved ancestor commits.
+    if (excludes.length > 0) {
+      const filesets = excludes.map((p) => `root-file:${p}`);
+      const revsRes = await jjAsync(
+        ["log", "-r", `(${baseSha}::@) ~ ${baseSha}`, "--reversed", "--no-graph", "-T", 'change_id ++ "\\n"'],
+        { cwd: dir },
+      );
+      if (!revsRes.ok) return (fail("jj log excludes range failed", revsRes), result);
+      const changeIds = revsRes.stdout.trim().split("\n").filter(Boolean);
+      for (const changeId of changeIds) {
+        const restored = await jjAsync(
+          ["restore", "--from", baseSha, "--to", changeId, "--", ...filesets],
+          { cwd: dir },
+        );
+        if (!restored.ok) return (fail("jj restore setup excludes failed", restored), result);
+      }
+    }
 
     const isEmptyAt = await jjAsync(["log", "-r", "@ & empty()", "--no-graph", "-T", 'commit_id ++ "\\n"'], { cwd: dir });
     if (!isEmptyAt.ok) return (fail("jj log failed", isEmptyAt), result);
     const atEmpty = isEmptyAt.stdout.trim().length > 0;
 
-    const between = await jjAsync(["log", "-r", `${baseSha}..@`, "--no-graph", "-T", 'commit_id ++ "\\n"'], { cwd: dir });
-    if (!between.ok) return (fail("jj log range failed", between), result);
-    const commits = between.stdout.trim().split("\n").filter(Boolean);
+    const nonEmptyRes = await jjAsync(
+      ["log", "-r", `((${baseSha}::@) ~ ${baseSha}) & ~empty()`, "--no-graph", "-T", 'commit_id ++ "\\n"'],
+      { cwd: dir },
+    );
+    if (!nonEmptyRes.ok) return (fail("jj log non-empty range failed", nonEmptyRes), result);
+    const nonEmptyCommits = nonEmptyRes.stdout.trim().split("\n").filter(Boolean);
 
-    // Only the initial empty working copy commit on top of baseSha -> no changes.
-    if (atEmpty && commits.length <= 1) {
+    // No non-empty commits on top of baseSha -> no changes to save.
+    if (nonEmptyCommits.length === 0) {
       return result;
     }
 
-    const targetRev = atEmpty ? "@-" : "@";
+    const targetRev = atEmpty ? nonEmptyCommits[0] : "@";
     if (!atEmpty) {
       const desc = await jjAsync(["log", "-r", "@", "--no-graph", "-T", "description"], { cwd: dir });
       if (desc.ok && desc.stdout.trim() === "") {
