@@ -18,7 +18,7 @@ import { agentAdapter } from "./agents/index.mjs";
 import { runCallback } from "./callback.mjs";
 import { runGuard } from "./guard.mjs";
 import {
-  ISOLATE_WORKTREE, worktreeRoot, worktreeRootCandidates, setupTimeoutSeconds, WORKTREE_RETENTION_DAYS,
+  ISOLATE_WORKTREE, isIsolated, worktreeRoot, worktreeRootCandidates, setupTimeoutSeconds, WORKTREE_RETENTION_DAYS,
   createWorktree, snapshotUntracked, finalizeWorktree, removeWorktree, cleanupWorktreeLeftovers,
   markWorktreeKept,
 } from "./worktree.mjs";
@@ -443,7 +443,7 @@ async function updateLastRunAndPrune(jobId, record, { transcriptPath, finishedAt
       }
       // Worktrees are removed right after each run; only a crashed run leaves
       // one behind. `tick/*` branches are never pruned.
-      if (j && j.isolate === ISOLATE_WORKTREE) {
+      if (j && isIsolated(j)) {
         try {
           cleanupWorktreeLeftovers(j, worktreeRootCandidates(j, configWorktreeRoot), {
             olderThanMs: WORKTREE_RETENTION_DAYS * 86400_000, now: pruneNowMs, stderr,
@@ -611,11 +611,11 @@ async function runIsolationPhase(job, { runId, startedAt, triggerKind, env, agen
   let wt = null;
   let baseSha = null;
   const fail = async (reason, error) => {
-    if (wt && wt.ok) await removeWorktree(job.cwd, wt.dir);
+    if (wt && wt.ok) await removeWorktree(job.cwd, wt.dir, { isolate: job.isolate, workspaceName: wt.workspaceName });
     const record = {
       runId, jobId: job.id, triggerKind, startedAt, finishedAt: new Date().toISOString(),
       exitCode: 1, reason, error: String(error).slice(0, 200), model: null,
-      isolate: ISOLATE_WORKTREE, baseRef: job.base ?? null, baseSha, branch: null, diffstat: null,
+      isolate: job.isolate || ISOLATE_WORKTREE, baseRef: job.base ?? null, baseSha, branch: null, diffstat: null,
     };
     if (agent !== "pi") record.agent = agent;
     const extraEnv = isolationEnv(job, wt && wt.ok ? wt.dir : null);
@@ -649,7 +649,7 @@ async function runIsolationPhase(job, { runId, startedAt, triggerKind, env, agen
       }
       // What setup left behind (node_modules, a copied .env) is not the
       // run's work: keep it out of the commit.
-      excludes.push(...await snapshotUntracked(wt.dir));
+      excludes.push(...await snapshotUntracked(wt.dir, job.isolate));
     }
     if (terminated) return await fail("setup_failed", "terminated before the agent started");
     handedOver = true;
@@ -688,12 +688,12 @@ async function finalizeIsolation(job, iso, record, { runId, stderr }) {
     markWorktreeKept(iso.wt.dir);
   } else {
     try {
-      if (!await removeWorktree(job.cwd, iso.wt.dir)) error = `${error ? `${error}; ` : ""}worktree not removed: ${iso.wt.dir}`;
+      if (!await removeWorktree(job.cwd, iso.wt.dir, { isolate: job.isolate, workspaceName: iso.wt.workspaceName })) error = `${error ? `${error}; ` : ""}worktree not removed: ${iso.wt.dir}`;
     } catch (err) {
       error = `${error ? `${error}; ` : ""}worktree not removed: ${err && err.message ? err.message : err}`;
     }
   }
-  record.isolate = ISOLATE_WORKTREE;
+  record.isolate = job.isolate || ISOLATE_WORKTREE;
   record.baseRef = job.base ?? null;
   record.baseSha = iso.wt.baseSha;
   record.branch = fin.branch;
@@ -789,7 +789,7 @@ async function runJobInner(job, trigger, options) {
   // worktree, and finishRun finalizes it once.
   let iso = null;
   let runCwd = job.cwd;
-  if (job.isolate === ISOLATE_WORKTREE) {
+  if (isIsolated(job)) {
     const phase = await runIsolationPhase(job, { runId, startedAt, triggerKind, env, agent: adapter.id, options, whenStdout });
     if (!phase.ok) return phase.result;
     iso = phase;
@@ -837,7 +837,7 @@ async function runJobInner(job, trigger, options) {
   const cancelReason = () => (chain.terminated ? "terminated" : readKillRequest(job.id, chainId) !== null ? "killed" : null);
 
   const ctx = {
-    job, adapter, chainId, triggerKind, env: adapter.env(env), runCwd, executable, plan, effectiveModel, isTaskflow,
+    job, adapter, chainId, triggerKind, env: adapter.env(env, job), runCwd, executable, plan, effectiveModel, isTaskflow,
     whenStdout: whenStdout ?? "", options, chain, maxAttempts, pidStart, chainStartedAt: startedAt,
   };
 

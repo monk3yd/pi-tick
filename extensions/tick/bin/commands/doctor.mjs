@@ -24,7 +24,7 @@ import { activeBackend } from "../backend-info.mjs";
 import { getActiveRun } from "../run-registry.mjs";
 import { previousFireAt, resolveScheduleFields, KIND_INTERVAL, KIND_ONCE } from "../schedule.mjs";
 import { agentAdapter } from "../agents/index.mjs";
-import { ISOLATE_WORKTREE, isGitWorkTree, resolveCommitSync } from "../worktree.mjs";
+import { ISOLATE_WORKTREE, ISOLATE_JJ_WORKSPACE, isIsolated, isGitWorkTree, resolveCommitSync, isJjRepo, resolveJjCommitSync } from "../worktree.mjs";
 import { printTable } from "../display.mjs";
 import { cmdEnableInternal } from "./enable.mjs";
 
@@ -87,7 +87,13 @@ function overdueProblem(job, now) {
 // root (the job's, else the global config's) is checked.
 function isolationProblems(job, cwd, configRoot) {
   const out = [];
-  if (!isGitWorkTree(cwd)) {
+  if (job.isolate === ISOLATE_JJ_WORKSPACE) {
+    if (!isJjRepo(cwd)) {
+      out.push(problem("isolate-not-jj", `--isolate jj-workspace: cwd is not inside a jj repository: ${cwd}`));
+    } else if (resolveJjCommitSync(cwd, job.base) === null) {
+      out.push(problem("isolate-base-missing", `--isolate jj-workspace: --base '${job.base}' no longer resolves in ${cwd}`));
+    }
+  } else if (!isGitWorkTree(cwd)) {
     out.push(problem("isolate-not-git", `--isolate worktree: cwd is not inside a git work tree: ${cwd}`));
   } else if (resolveCommitSync(cwd, job.base) === null) {
     out.push(problem("isolate-base-missing", `--isolate worktree: --base '${job.base}' no longer resolves in ${cwd}`));
@@ -156,10 +162,13 @@ export function diagnoseJob(job, { backend = activeBackend(), now = new Date(), 
   const cwd = st?.paths?.cwd ?? job.cwd;
   if (cwd && !existsSync(cwd)) {
     problems.push(problem("missing-cwd", `cwd not found: ${cwd}`));
-  } else if (cwd && job.isolate === ISOLATE_WORKTREE) {
+  } else if (cwd && isIsolated(job)) {
     let configRoot = null;
     try { configRoot = (config ?? loadConfig({ stderr: { write() {} } })).worktreeDir ?? null; } catch { /* default root */ }
     problems.push(...isolationProblems(job, cwd, configRoot));
+  }
+  if (job.agentDir && !existsSync(job.agentDir)) {
+    problems.push(problem("missing-agent-dir", `--agent-dir not found: ${job.agentDir}`));
   }
   if (job.onComplete && !existsSync(job.onComplete)) {
     problems.push(problem("missing-on-complete", `--on-complete not found: ${job.onComplete}`));

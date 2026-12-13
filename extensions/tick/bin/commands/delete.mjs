@@ -1,7 +1,7 @@
 // commands/delete.mjs — `pi-tick delete <id>`.
 
 import { ensureDataDirs, loadCatalog, findJob, findJobIgnoreCase, withCatalogLock, saveCatalog, cleanupJobArtifacts, loadConfig } from "../catalog.mjs";
-import { ISOLATE_WORKTREE, worktreeRootCandidates, cleanupWorktreeLeftovers, listTickBranches } from "../worktree.mjs";
+import { ISOLATE_JJ_WORKSPACE, isIsolated, worktreeRootCandidates, cleanupWorktreeLeftovers, listTickBranches, listTickJjBookmarks } from "../worktree.mjs";
 import { getActiveRun, activeOwnerId } from "../run-registry.mjs";
 import { parseFlags } from "../argv.mjs";
 import { fail } from "../errors.mjs";
@@ -79,7 +79,7 @@ export async function cmdDelete(argv, { stdout = process.stdout, stderr = proces
   // runs. The `tick/<id>/*` branches are the job's output and are never
   // deleted here; say how to remove them.
   let keptBranches = [];
-  if (preJob.isolate === ISOLATE_WORKTREE) {
+  if (isIsolated(preJob)) {
     let configRoot = null;
     try { configRoot = loadConfig({ stderr }).worktreeDir; } catch { /* default roots */ }
     try {
@@ -90,14 +90,23 @@ export async function cmdDelete(argv, { stdout = process.stdout, stderr = proces
     } catch (err) {
       stderr.write(`pi-tick: delete: worktree cleanup: ${err.message}\n`);
     }
-    keptBranches = existsSync(preJob.cwd) ? listTickBranches(preJob.cwd, id) : [];
+    if (existsSync(preJob.cwd)) {
+      keptBranches = preJob.isolate === ISOLATE_JJ_WORKSPACE
+        ? listTickJjBookmarks(preJob.cwd, id)
+        : listTickBranches(preJob.cwd, id);
+    }
   }
 
   stdout.write(`deleted job '${id}'\n`);
   if (keptBranches.length > 0) {
     const repo = `'${preJob.cwd.replace(/'/g, "'\\''")}'`;
-    stdout.write(`kept ${keptBranches.length} branch(es) tick/${id}/* in ${preJob.cwd}; remove them with:\n`);
-    stdout.write(`  git -C ${repo} for-each-ref --format='%(refname:short)' refs/heads/tick/${id}/ | xargs git -C ${repo} branch -D\n`);
+    if (preJob.isolate === ISOLATE_JJ_WORKSPACE) {
+      stdout.write(`kept ${keptBranches.length} jj bookmark(s) tick/${id}/* in ${preJob.cwd}; remove them with:\n`);
+      stdout.write(`  jj -R ${repo} bookmark delete ${keptBranches.map((b) => `'${b}'`).join(" ")}\n`);
+    } else {
+      stdout.write(`kept ${keptBranches.length} branch(es) tick/${id}/* in ${preJob.cwd}; remove them with:\n`);
+      stdout.write(`  git -C ${repo} for-each-ref --format='%(refname:short)' refs/heads/tick/${id}/ | xargs git -C ${repo} branch -D\n`);
+    }
   }
   return 0;
 }

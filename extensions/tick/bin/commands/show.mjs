@@ -102,6 +102,9 @@ export function cmdShow(argv, { stdout = process.stdout, stderr = process.stderr
     if (guarded?.skills) {
       stdout.write(`skills: ${guarded.skills}${guarded.skills === "none" ? " (--no-skills)" : " (--no-skills + explicit --skill paths)"}\n`);
     }
+    if (guarded?.agentDir) {
+      stdout.write(`agentDir: ${guarded.agentDir} (PI_CODING_AGENT_DIR)\n`);
+    }
     if (guarded?.isolate) {
       try { configRoot = loadConfig({ stderr }).worktreeDir; } catch { /* default root */ }
       stdout.write(isolationLine(guarded, configRoot) + "\n");

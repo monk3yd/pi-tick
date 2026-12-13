@@ -15,7 +15,7 @@ import { ensureDataDirs, loadCatalog, saveCatalog, findJob, findJobIgnoreCase, w
 import { parseFlags, flagString, flagOptionalString, flagOptionalU32 } from "../argv.mjs";
 import { fail } from "../errors.mjs";
 import { PiTickError } from "../catalog.mjs";
-import { validateId, validatePrompt, validateCwd, validateExecutable, validateWhen, parseWhenTimeout, validateIsolation, validateRetry, validateThinking, validateTools, validateSkills } from "../validate.mjs";
+import { validateId, validatePrompt, validateCwd, validateExecutable, validateWhen, parseWhenTimeout, validateIsolation, validateRetry, validateThinking, validateTools, validateSkills, validateAgentDir } from "../validate.mjs";
 import { buildSchedule, KIND_INTERVAL, KIND_DAILY, KIND_WEEKLY, KIND_ONCE } from "../schedule.mjs";
 import { cmdEnableInternal } from "./enable.mjs";
 
@@ -75,8 +75,9 @@ export async function createTick(params, { stdout = process.stdout, stderr = pro
   const thinking = validateThinking(params.thinking);
   const tools = validateTools(params.tools);
   const skills = validateSkills(params.skills);
+  const agentDir = validateAgentDir(params.agentDir);
   const persistSession = params.persistSession === true;
-  for (const [flag, given] of [["--thinking", thinking !== null], ["--tools", tools !== null], ["--skills", skills !== null], ["--persist-session", persistSession]]) {
+  for (const [flag, given] of [["--thinking", thinking !== null], ["--tools", tools !== null], ["--skills", skills !== null], ["--agent-dir", agentDir !== null], ["--persist-session", persistSession]]) {
     if (given && agent !== "pi") fail(`${agent} jobs take no ${flag}`, 2);
   }
   const onComplete = params.onComplete == null ? null : params.onComplete;
@@ -131,6 +132,7 @@ export async function createTick(params, { stdout = process.stdout, stderr = pro
     thinking,
     tools,
     skills,
+    ...(agentDir !== null ? { agentDir } : {}),
     persistSession,
     ...(agent !== "pi" ? { agent } : {}),
     ...(onComplete ? { onComplete } : {}),
@@ -202,7 +204,7 @@ export async function createTick(params, { stdout = process.stdout, stderr = pro
 }
 
 export async function cmdAdd(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  const flags = parseFlags(argv, { flags: ["prompt","cwd","kind","enabled","model","thinking","tools","skills","persist-session","agent","on-complete","when","when-timeout","isolate","base","worktree-dir","setup","setup-timeout","retries","retry-delay","timeout-ms","idle-timeout-ms","max-output-bytes","kill-grace-ms","minutes","seconds","offset-minutes","offset-seconds","time","days","at"], positionals: 1 });
+  const flags = parseFlags(argv, { flags: ["prompt","cwd","kind","enabled","model","thinking","tools","skills","agent-dir","persist-session","agent","on-complete","when","when-timeout","isolate","base","worktree-dir","setup","setup-timeout","retries","retry-delay","timeout-ms","idle-timeout-ms","max-output-bytes","kill-grace-ms","minutes","seconds","offset-minutes","offset-seconds","time","days","at"], positionals: 1 });
   const pos = flags._;
   if (pos.length < 1) fail(`add requires a job id`, 2);
   const id = pos[0];
@@ -214,6 +216,7 @@ export async function cmdAdd(argv, { stdout = process.stdout, stderr = process.s
   const thinking = flagOptionalString(flags, "thinking");
   const tools = flagOptionalString(flags, "tools");
   const skills = flagOptionalString(flags, "skills");
+  const agentDir = flagOptionalString(flags, "agent-dir");
   const persistSession = flags["persist-session"] === true || flags["persist-session"] === "true";
   const agent = flagOptionalString(flags, "agent");
   const onComplete = flagOptionalString(flags, "on-complete");
@@ -246,6 +249,7 @@ export async function cmdAdd(argv, { stdout = process.stdout, stderr = process.s
     thinking,
     tools,
     skills,
+    agentDir,
     persistSession,
     // CLI-only: the tick_create tool never passes an agent, onComplete,
     // when, isolation or retries (see agents/command.mjs, callback.mjs,

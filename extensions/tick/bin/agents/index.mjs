@@ -73,7 +73,16 @@ const adapters = {
     supportsModel: true,
     errorFallbackFromFinalText: false,
     resolve: (job) => (job.piPath && existsSync(job.piPath) ? job.piPath : resolvePiPath()),
-    env: (env) => ({ ...env }),
+    env: (env, job) => {
+      const out = { ...env };
+      if (job?.agentDir) {
+        out.PI_CODING_AGENT_DIR = job.agentDir;
+        for (const k of ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL"]) {
+          delete out[k];
+        }
+      }
+      return out;
+    },
     plan: pi.plan,
     classify: pi.classify,
     lifecycle: pi.createRpcLifecycle,

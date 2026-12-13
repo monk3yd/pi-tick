@@ -5,7 +5,7 @@ import { statSync, accessSync, constants as fsConstants } from "node:fs";
 import { isAbsolute } from "node:path";
 import { fail } from "./errors.mjs";
 import { GUARD_MAX_TIMEOUT_S } from "./guard.mjs";
-import { ISOLATE_WORKTREE, isGitWorkTree, resolveCommitSync, branchNameIsValid } from "./worktree.mjs";
+import { ISOLATE_WORKTREE, ISOLATE_JJ_WORKSPACE, ISOLATE_MODES, isGitWorkTree, resolveCommitSync, isJjRepo, resolveJjCommitSync, branchNameIsValid } from "./worktree.mjs";
 import { RETRY_KINDS, parseRetries, parseRetryDelay } from "./retry.mjs";
 
 export const ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -153,21 +153,41 @@ export function parseWhenTimeout(raw) {
   return parseTimeoutSeconds(raw, "--when-timeout");
 }
 
-// `--isolate worktree [--base <ref>] [--worktree-dir <abs>] [--setup <cmd>]
+export function validateAgentDir(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string" || !isAbsolute(raw)) {
+    fail(`--agent-dir must be an absolute path (got '${raw}')`, 2);
+  }
+  let st;
+  try {
+    st = statSync(raw);
+  } catch {
+    fail(`--agent-dir does not exist: ${raw}`, 2);
+  }
+  if (!st.isDirectory()) {
+    fail(`--agent-dir is not a directory: ${raw}`, 2);
+  }
+  return raw;
+}
+
+// `--isolate worktree|jj-workspace [--base <ref>] [--worktree-dir <abs>] [--setup <cmd>]
 // [--setup-timeout S]`. Returns the job fields to store ({} when not
-// isolated). Run after validateCwd (the git checks run in `cwd`).
+// isolated). Run after validateCwd (the git/jj checks run in `cwd`).
 export function validateIsolation({ isolate, base, worktreeDir, setup, setupTimeout, cwd, jobId }) {
   const given = (v) => v !== undefined && v !== null;
   if (!given(isolate)) {
     for (const [flag, v] of [["--base", base], ["--worktree-dir", worktreeDir], ["--setup", setup], ["--setup-timeout", setupTimeout]]) {
-      if (given(v)) fail(`${flag} requires --isolate ${ISOLATE_WORKTREE}`, 2);
+      if (given(v)) fail(`${flag} requires --isolate ${ISOLATE_WORKTREE} or ${ISOLATE_JJ_WORKSPACE}`, 2);
     }
     return {};
   }
-  if (isolate !== ISOLATE_WORKTREE) fail(`--isolate must be '${ISOLATE_WORKTREE}' (got '${isolate}')`, 2);
-  if (!given(base)) fail(`--isolate ${ISOLATE_WORKTREE} requires --base <ref>`, 2);
+  if (!ISOLATE_MODES.includes(isolate)) {
+    fail(`--isolate must be '${ISOLATE_WORKTREE}' or '${ISOLATE_JJ_WORKSPACE}' (got '${isolate}')`, 2);
+  }
+  if (!given(base)) fail(`--isolate ${isolate} requires --base <ref>`, 2);
   if (typeof base !== "string" || base.trim() === "" || base.startsWith("-")) {
-    fail(`--base must be a git ref (branch, tag or commit), not '${base}'`, 2);
+    const what = isolate === ISOLATE_JJ_WORKSPACE ? "jj revset or ref" : "git ref (branch, tag or commit)";
+    fail(`--base must be a ${what}, not '${base}'`, 2);
   }
   if (given(worktreeDir) && (typeof worktreeDir !== "string" || !isAbsolute(worktreeDir))) {
     fail(`--worktree-dir must be an absolute path (got '${worktreeDir}')`, 2);
@@ -180,10 +200,16 @@ export function validateIsolation({ isolate, base, worktreeDir, setup, setupTime
   if (given(setupTimeout) && !given(setup)) fail(`--setup-timeout requires --setup`, 2);
   const timeout = given(setupTimeout) ? parseTimeoutSeconds(setupTimeout, "--setup-timeout") : null;
 
-  if (!isGitWorkTree(cwd)) fail(`--isolate ${ISOLATE_WORKTREE}: cwd is not inside a git work tree: ${cwd}`, 2);
-  if (resolveCommitSync(cwd, base) === null) fail(`--base '${base}' does not resolve to a commit in ${cwd}`, 2);
+  if (isolate === ISOLATE_JJ_WORKSPACE) {
+    if (!isJjRepo(cwd)) fail(`--isolate ${ISOLATE_JJ_WORKSPACE}: cwd is not inside a jj repository: ${cwd}`, 2);
+    if (resolveJjCommitSync(cwd, base) === null) fail(`--base '${base}' does not resolve to a single commit in ${cwd}`, 2);
+  } else {
+    if (!isGitWorkTree(cwd)) fail(`--isolate ${ISOLATE_WORKTREE}: cwd is not inside a git work tree: ${cwd}`, 2);
+    if (resolveCommitSync(cwd, base) === null) fail(`--base '${base}' does not resolve to a commit in ${cwd}`, 2);
+  }
   if (!branchNameIsValid(jobId)) {
-    fail(`--isolate ${ISOLATE_WORKTREE}: job id '${jobId}' cannot be part of a git branch name (tick/${jobId}/<runId>); pick another id`, 2);
+    const what = isolate === ISOLATE_JJ_WORKSPACE ? "jj bookmark name" : "git branch name";
+    fail(`--isolate ${isolate}: job id '${jobId}' cannot be part of a ${what} (tick/${jobId}/<runId>); pick another id`, 2);
   }
   return {
     isolate,
