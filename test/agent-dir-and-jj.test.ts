@@ -277,28 +277,56 @@ test("jj-workspace setup excludes strip secrets from ALL ancestor commits when a
 	try {
 		mkdirSync(repo, { recursive: true });
 		execFileSync("jj", ["git", "init", repo], { stdio: "pipe" });
-		execFileSync("jj", ["-R", repo, "config", "set", "--repo", "user.name", "Test"], { stdio: "pipe" });
-		execFileSync("jj", ["-R", repo, "config", "set", "--repo", "user.email", "test@example.com"], { stdio: "pipe" });
+		execFileSync(
+			"jj",
+			["-R", repo, "config", "set", "--repo", "user.name", "Test"],
+			{ stdio: "pipe" },
+		);
+		execFileSync(
+			"jj",
+			["-R", repo, "config", "set", "--repo", "user.email", "test@example.com"],
+			{ stdio: "pipe" },
+		);
 		writeFileSync(join(repo, "README.md"), "hello\n", "utf8");
-		execFileSync("jj", ["-R", repo, "describe", "-m", "initial"], { stdio: "pipe" });
-		execFileSync("jj", ["-R", repo, "bookmark", "create", "main", "-r", "@"], { stdio: "pipe" });
+		execFileSync("jj", ["-R", repo, "describe", "-m", "initial"], {
+			stdio: "pipe",
+		});
+		execFileSync("jj", ["-R", repo, "bookmark", "create", "main", "-r", "@"], {
+			stdio: "pipe",
+		});
 		execFileSync("jj", ["-R", repo, "new"], { stdio: "pipe" });
 
-		const job = { id: "anc-job", cwd: repo, isolate: ISOLATE_JJ_WORKSPACE, base: "main" };
-		const created = await createWorktree(job, { runId: "aabbccdd", root: wtRoot });
+		const job = {
+			id: "anc-job",
+			cwd: repo,
+			isolate: ISOLATE_JJ_WORKSPACE,
+			base: "main",
+		};
+		const created = await createWorktree(job, {
+			runId: "aabbccdd",
+			root: wtRoot,
+		});
 		assert.equal(created.ok, true, created.error);
 
 		// Setup writes secret file -> snapshotUntracked captures it
-		writeFileSync(join(created.cwd, "setup-secret.env"), "TOKEN=secret\n", "utf8");
+		writeFileSync(
+			join(created.cwd, "setup-secret.env"),
+			"TOKEN=secret\n",
+			"utf8",
+		);
 		const excludes = await snapshotUntracked(created.dir, ISOLATE_JJ_WORKSPACE);
 		assert.deepEqual(excludes, ["setup-secret.env"]);
 
 		// Agent writes a file, commits/advances with `jj new`, then writes another file
 		writeFileSync(join(created.cwd, "step1.txt"), "one\n", "utf8");
-		execFileSync("jj", ["-R", created.dir, "describe", "-m", "step 1"], { stdio: "pipe" });
+		execFileSync("jj", ["-R", created.dir, "describe", "-m", "step 1"], {
+			stdio: "pipe",
+		});
 		execFileSync("jj", ["-R", created.dir, "new"], { stdio: "pipe" });
 		writeFileSync(join(created.cwd, "step2.txt"), "two\n", "utf8");
-		execFileSync("jj", ["-R", created.dir, "describe", "-m", "step 2"], { stdio: "pipe" });
+		execFileSync("jj", ["-R", created.dir, "describe", "-m", "step 2"], {
+			stdio: "pipe",
+		});
 		execFileSync("jj", ["-R", created.dir, "new"], { stdio: "pipe" });
 
 		const fin = await finalizeWorktree(job, {
@@ -313,15 +341,29 @@ test("jj-workspace setup excludes strip secrets from ALL ancestor commits when a
 
 		// Verify EVERY commit in (baseSha::branch) ~ baseSha lacks setup-secret.env
 		const savedCommits = jjSync(
-			["log", "-r", `(${created.baseSha}::${fin.branch}) ~ ${created.baseSha}`, "--no-graph", "-T", 'commit_id ++ "\\n"'],
+			[
+				"log",
+				"-r",
+				`(${created.baseSha}::${fin.branch}) ~ ${created.baseSha}`,
+				"--no-graph",
+				"-T",
+				'commit_id ++ "\\n"',
+			],
 			{ cwd: repo },
 		);
 		assert.equal(savedCommits.ok, true);
 		const ids = savedCommits.stdout.trim().split("\n").filter(Boolean);
 		assert.equal(ids.length, 2, `expected 2 saved commits, got ${ids.length}`);
 		for (const cid of ids) {
-			const showSecret = jjSync(["file", "show", "-r", cid, "setup-secret.env"], { cwd: repo });
-			assert.equal(showSecret.ok, false, `setup-secret.env leaked into commit ${cid}`);
+			const showSecret = jjSync(
+				["file", "show", "-r", cid, "setup-secret.env"],
+				{ cwd: repo },
+			);
+			assert.equal(
+				showSecret.ok,
+				false,
+				`setup-secret.env leaked into commit ${cid}`,
+			);
 		}
 
 		// And net diff contains only step1.txt and step2.txt
@@ -330,7 +372,10 @@ test("jj-workspace setup excludes strip secrets from ALL ancestor commits when a
 			{ cwd: repo },
 		);
 		assert.equal(diffFiles.ok, true);
-		assert.deepEqual(diffFiles.stdout.trim().split("\n").sort(), ["step1.txt", "step2.txt"]);
+		assert.deepEqual(diffFiles.stdout.trim().split("\n").sort(), [
+			"step1.txt",
+			"step2.txt",
+		]);
 
 		await removeWorktree(repo, created.dir, {
 			isolate: ISOLATE_JJ_WORKSPACE,

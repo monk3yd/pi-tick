@@ -1906,35 +1906,52 @@ test("installBundle installs an executable pi-tick-discord-notify hook", async (
 
 test("discord notify records agentDir and follow-up injects PI_CODING_AGENT_DIR", async () => {
 	await withTempDir(async (dir) => {
-		const { api } = fakeApi();
 		const sessionPath = join(dir, "s.jsonl");
 		writeFileSync(sessionPath, "{}\n", "utf8");
-		const threads: Record<string, any> = {};
-		const record = {
-			jobId: "tech-watchlist",
-			runId: "abcd1234",
-			exitCode: 0,
-			reason: "exit_code",
-			startedAt: "2026-12-12T08:45:00.000Z",
-			finishedAt: "2026-12-12T08:46:00.000Z",
-			sessionPath,
-			cwd: dir,
-		};
-		const job = {
-			id: "tech-watchlist",
-			cwd: dir,
-			model: "openrouter/deepseek/deepseek-v4.1-flash-1017",
-			thinking: "high",
-			agentDir: "/home/u/.pi/profiles/custom-agent",
-		};
-		await notifyRun(record, {
-			api,
-			config: { defaultChannelId: "c1", allowedUserIds: ["u1"] },
-			job,
-			threads,
-			saveThreads: false,
-			quiet: true,
-		});
+		writeFileSync(
+			join(dir, "jobs.json"),
+			JSON.stringify({
+				version: 1,
+				jobs: [
+					{
+						id: "tech-watchlist",
+						cwd: dir,
+						prompt: "p",
+						schedule: { kind: "daily", value: { time: "09:45" } },
+						thinking: "high",
+						agentDir: "/home/u/.pi/profiles/custom-agent",
+					},
+				],
+			}),
+		);
+		const { fetchFn } = mockDiscord();
+		const code = await notifyRun(
+			{
+				jobId: "tech-watchlist",
+				runId: "abcd1234",
+				exitCode: 0,
+				reason: "exit_code",
+				startedAt: "2026-12-12T08:45:00.000Z",
+				finishedAt: "2026-12-12T08:46:00.000Z",
+				sessionPath,
+				cwd: dir,
+			},
+			{
+				dataDir: dir,
+				config: {
+					...DISCORD_CONFIG_TEMPLATE,
+					defaultChannelId: "c1",
+					allowedUserIds: ["u1"],
+				},
+				botToken: "secret-token",
+				fetchFn,
+				stderr: quiet,
+				quiet: true,
+			},
+		);
+		assert.equal(code, 0);
+
+		const threads = loadThreads({ dataDir: dir });
 		const threadId = Object.keys(threads)[0];
 		assert.ok(threadId, "thread recorded");
 		assert.equal(
@@ -1942,6 +1959,7 @@ test("discord notify records agentDir and follow-up injects PI_CODING_AGENT_DIR"
 			"/home/u/.pi/profiles/custom-agent",
 		);
 
+		const { api } = fakeApi();
 		let capturedEnv: any = null;
 		const res = await handleMessageCreate(
 			{ ...msg("follow up?"), channel_id: threadId },
