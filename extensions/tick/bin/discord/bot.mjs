@@ -228,12 +228,15 @@ async function answerFollowup({ entry, threadId, content, api, config, deps, std
   let result;
   try {
     const runPi = deps.runPi ?? spawnPi;
+    const env = entry.agentDir
+      ? { ...(deps.env || {}), PI_CODING_AGENT_DIR: String(entry.agentDir) }
+      : deps.env;
     result = await runPi({
       bin: piBin,
       args,
       cwd: entry.cwd || process.cwd(),
       timeoutMs,
-      env: deps.env,
+      env,
       sessionPath: entry.sessionPath,
       prompt: content,
     });

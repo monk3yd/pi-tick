@@ -276,6 +276,7 @@ export async function notifyRun(record, opts = {}) {
       cwd: job?.cwd ?? record.cwd ?? null,
       model: record.model ?? job?.model ?? null,
       thinking: job?.thinking ?? null,
+      agentDir: job?.agentDir ?? record.agentDir ?? null,
       createdAt: new Date(opts.now ?? Date.now()).toISOString(),
     };
     addThread(opts.threads ?? loadThreads({ dataDir: opts.dataDir }), thread.id, entry, {

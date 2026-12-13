@@ -361,19 +361,22 @@ test("discoverReportFiles: exact runId match wins over a newer file", async () =
 	await withTempDir(async (dir) => {
 		const jobDir = join(dir, "raw", "crons", "watchlist");
 		mkdirSync(jobDir, { recursive: true });
-		writeFileSync(join(jobDir, "2026-12-12T0945-run9.html"), "<html>mine</html>");
+		writeFileSync(
+			join(jobDir, "2026-12-12T0945-run9.html"),
+			"<html>mine</html>",
+		);
 		// A newer collector-hash report exists, but the exact runId must win.
 		writeFileSync(
 			join(jobDir, "2026-12-12T1000-0baf517055a8.html"),
 			"<html>newer</html>",
 		);
 		const now = Date.now();
-		utimesSync(join(jobDir, "2026-12-12T0945-run9.html"), now - 60_000, now - 60_000);
 		utimesSync(
-			join(jobDir, "2026-12-12T1000-0baf517055a8.html"),
-			now,
-			now,
+			join(jobDir, "2026-12-12T0945-run9.html"),
+			now - 60_000,
+			now - 60_000,
 		);
+		utimesSync(join(jobDir, "2026-12-12T1000-0baf517055a8.html"), now, now);
 
 		const found = discoverReportFiles({
 			cwd: dir,
@@ -474,7 +477,11 @@ test("discoverReportFiles: README/LOG touched during the run are never picked", 
 		// A real report in the window is picked, never README/LOG (even if newer).
 		const report = join(jobDir, "2026-12-12T0945-0baf517055a8.html");
 		writeFileSync(report, "<html>real</html>");
-		utimesSync(report, new Date("2026-12-12T08:46:10.000Z"), new Date("2026-12-12T08:46:10.000Z"));
+		utimesSync(
+			report,
+			new Date("2026-12-12T08:46:10.000Z"),
+			new Date("2026-12-12T08:46:10.000Z"),
+		);
 		const later = new Date("2026-12-12T08:46:40.000Z");
 		utimesSync(join(jobDir, "README.html"), later, later);
 		utimesSync(join(jobDir, "LOG.html"), later, later);
@@ -767,9 +774,17 @@ test("buildEmbed links the report, sets embed.url and keeps the description scan
 		embed.description,
 		/\[Abrir reporte\]\(https:\/\/reports\.example\.com\/job1\/dash-run1\.html\)/,
 	);
-	assert.doesNotMatch(embed.description, /\.md/, "no second .md link next to the dashboard");
+	assert.doesNotMatch(
+		embed.description,
+		/\.md/,
+		"no second .md link next to the dashboard",
+	);
 	assert.doesNotMatch(embed.description, /report-run1/);
-	assert.equal(embed.description.match(/https?:\/\//g)?.length, 1, "exactly one URL");
+	assert.equal(
+		embed.description.match(/https?:\/\//g)?.length,
+		1,
+		"exactly one URL",
+	);
 	assert.doesNotMatch(embed.description, /mermaid/);
 	assert.doesNotMatch(embed.description, /^\s*\|/m);
 	assert.doesNotMatch(embed.description, /xxxxx/);
@@ -786,7 +801,11 @@ test("buildEmbed links the report, sets embed.url and keeps the description scan
 		/\[Ver reporte\]\(https:\/\/reports\.example\.com\/job1\/report-run1\.md\)/,
 	);
 	assert.doesNotMatch(mdOnly.description, /HTML/);
-	assert.equal(mdOnly.description.match(/https?:\/\//g)?.length, 1, "exactly one URL");
+	assert.equal(
+		mdOnly.description.match(/https?:\/\//g)?.length,
+		1,
+		"exactly one URL",
+	);
 
 	// No links keeps the old shape (5 fields, no url).
 	const plain = buildEmbed(record, { summary: "short" });
@@ -1117,9 +1136,18 @@ test("buildDailyEmbed escalates the colour ok -> warn -> error", () => {
 	assert.equal(day(["warn", "error"]).color, SEVERITY_COLORS.error);
 	assert.equal(day(["ok", "error"]).color, SEVERITY_COLORS.error);
 	// Icons follow the per-run severity, not the day colour.
-	assert.match(day(["ok", "warn"]).description, /✅ 00:00 · \*\*tech-watchlist\*\*/);
-	assert.match(day(["ok", "warn"]).description, /⚠️ 01:00 · \*\*tech-watchlist\*\*/);
-	assert.match(day(["ok", "error"]).description, /❌ 01:00 · \*\*tech-watchlist\*\*/);
+	assert.match(
+		day(["ok", "warn"]).description,
+		/✅ 00:00 · \*\*tech-watchlist\*\*/,
+	);
+	assert.match(
+		day(["ok", "warn"]).description,
+		/⚠️ 01:00 · \*\*tech-watchlist\*\*/,
+	);
+	assert.match(
+		day(["ok", "error"]).description,
+		/❌ 01:00 · \*\*tech-watchlist\*\*/,
+	);
 });
 
 test("buildDailyEmbed sorts the lines chronologically", () => {
@@ -1163,7 +1191,10 @@ test("upsertDailyEntry replaces a run in place and pruneDaily keeps 14 days", ()
 	assert.equal(daily["2026-01-02"].entries.length, 2);
 
 	// A different channel starts a new message instead of editing a stranger's.
-	daily = { ...daily, "2026-01-02": { ...daily["2026-01-02"], messageId: "m1" } };
+	daily = {
+		...daily,
+		"2026-01-02": { ...daily["2026-01-02"], messageId: "m1" },
+	};
 	const switched = upsertDailyEntry(daily, "2026-01-02", dailyEntry(), {
 		channelId: "901",
 	});
@@ -1173,7 +1204,11 @@ test("upsertDailyEntry replaces a run in place and pruneDaily keeps 14 days", ()
 	const many: any = {};
 	for (let i = 0; i < DISCORD_DAILY_KEEP_DAYS + 5; i++) {
 		const day = String(i + 1).padStart(2, "0");
-		many[`2026-01-${day}`] = { channelId: "900", messageId: `m${i}`, entries: [] };
+		many[`2026-01-${day}`] = {
+			channelId: "900",
+			messageId: `m${i}`,
+			entries: [],
+		};
 	}
 	const pruned = pruneDaily(many);
 	assert.equal(Object.keys(pruned).length, DISCORD_DAILY_KEEP_DAYS);
@@ -1265,10 +1300,7 @@ test("notifyRun POSTs the daily digest once and PATCHes the same message after",
 		assert.match(String(state.messageId), /^msg\d+$/);
 		assert.equal(state.entries.length, 1);
 		assert.equal(state.entries[0].runId, "run1");
-		assert.equal(
-			statSync(join(dir, "discord-daily.json")).mode & 0o777,
-			0o600,
-		);
+		assert.equal(statSync(join(dir, "discord-daily.json")).mode & 0o777, 0o600);
 		const firstMessageId = state.messageId;
 		assert.ok(firstMessageId, "the POSTed message id is remembered");
 
@@ -1313,10 +1345,7 @@ test("notifyRun POSTs the daily digest once and PATCHes the same message after",
 		assert.equal(digest[0].method, "PATCH");
 		embed = JSON.parse(digest[0].init.body).embeds[0];
 		assert.equal(embed.footer.text, "2 corrida(s)");
-		assert.equal(
-			(embed.description.match(/tech-watchlist/g) || []).length,
-			1,
-		);
+		assert.equal((embed.description.match(/tech-watchlist/g) || []).length, 1);
 		state = loadDaily({ dataDir: dir })[day];
 		assert.equal(state.messageId, firstMessageId);
 	});
@@ -1346,10 +1375,10 @@ test("notifyRun re-POSTs the daily digest when the old message was deleted (404)
 		const second = mockDiscordWithDaily(1); // first PATCH 404s
 		const stderr = capture();
 		assert.equal(
-			await notifyRun(
-				dailyRecord({ jobId: "aws-watchlist", runId: "run2" }),
-				{ ...opts(second.fetchFn), stderr: stderr.stream },
-			),
+			await notifyRun(dailyRecord({ jobId: "aws-watchlist", runId: "run2" }), {
+				...opts(second.fetchFn),
+				stderr: stderr.stream,
+			}),
 			0,
 		);
 		const digest = dailyCalls(second.calls);
@@ -1358,7 +1387,10 @@ test("notifyRun re-POSTs the daily digest when the old message was deleted (404)
 			["PATCH", "POST"],
 		);
 		assert.match(digest[0].url, new RegExp(`/messages/${staleId}$`));
-		assert.equal(digest[1].url, "https://discord.com/api/v10/channels/900/messages");
+		assert.equal(
+			digest[1].url,
+			"https://discord.com/api/v10/channels/900/messages",
+		);
 		// The fallback message carries BOTH runs and its new id is stored.
 		const embed = JSON.parse(digest[1].init.body).embeds[0];
 		assert.match(embed.description, /tech-watchlist/);
@@ -1869,5 +1901,68 @@ test("installBundle installs an executable pi-tick-discord-notify hook", async (
 		const before = readFileSync(hook, "utf8");
 		await installBundle({ dataDir: data, version: "1.2.3" });
 		assert.equal(readFileSync(hook, "utf8"), before);
+	});
+});
+
+test("discord notify records agentDir and follow-up injects PI_CODING_AGENT_DIR", async () => {
+	await withTempDir(async (dir) => {
+		const { api } = fakeApi();
+		const sessionPath = join(dir, "s.jsonl");
+		writeFileSync(sessionPath, "{}\n", "utf8");
+		const threads: Record<string, any> = {};
+		const record = {
+			jobId: "tech-watchlist",
+			runId: "abcd1234",
+			exitCode: 0,
+			reason: "exit_code",
+			startedAt: "2026-12-12T08:45:00.000Z",
+			finishedAt: "2026-12-12T08:46:00.000Z",
+			sessionPath,
+			cwd: dir,
+		};
+		const job = {
+			id: "tech-watchlist",
+			cwd: dir,
+			model: "openrouter/deepseek/deepseek-v4.1-flash-1017",
+			thinking: "high",
+			agentDir: "/home/u/.pi/profiles/custom-agent",
+		};
+		await notifyRun(record, {
+			api,
+			config: { defaultChannelId: "c1", allowedUserIds: ["u1"] },
+			job,
+			threads,
+			saveThreads: false,
+			quiet: true,
+		});
+		const threadId = Object.keys(threads)[0];
+		assert.ok(threadId, "thread recorded");
+		assert.equal(
+			threads[threadId].agentDir,
+			"/home/u/.pi/profiles/custom-agent",
+		);
+
+		let capturedEnv: any = null;
+		const res = await handleMessageCreate(
+			{ ...msg("follow up?"), channel_id: threadId },
+			{
+				api,
+				config: { allowedUserIds: ["u1"] },
+				threads,
+				stderr: quiet,
+				piBin: "/opt/pi",
+				env: { EXISTING: "1" },
+				runPi: async (spec: any) => {
+					capturedEnv = spec.env;
+					return { code: 0, stdout: "ok" };
+				},
+			},
+		);
+		assert.equal((res as any).action, "replied");
+		assert.equal(capturedEnv?.EXISTING, "1");
+		assert.equal(
+			capturedEnv?.PI_CODING_AGENT_DIR,
+			"/home/u/.pi/profiles/custom-agent",
+		);
 	});
 });
