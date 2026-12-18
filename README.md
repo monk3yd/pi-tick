@@ -26,11 +26,20 @@ exactly on time — the scheduler owns the timer.
   the catalog. Transcripts are kept for 7 days or 500 MB per job, whichever
   comes first.
 
+## Dependencies
+
+- **[Pi](https://pi.dev)** (`pi` CLI on `PATH`, or another supported agent via `--agent`: `claude`, `agy`, `command`)
+- **Node.js `>= 20`**
+- **OS scheduler:** `launchd` (macOS), `cron` (`crontab`), or `systemd --user` (`systemctl`, auto-selected on NixOS / hosts without `crontab`)
+- **Optional:**
+  - `git` — for `--isolate worktree`
+  - `jj` ([Jujutsu](https://github.com/jj-vcs/jj)) — for `--isolate jj-workspace`
+
 ## Install
 
 ```sh
-# 1. Install the package
-pi install npm:pi-tick
+# 1. Install this fork (or `pi install npm:pi-tick` for upstream)
+pi install git:github.com/monk3yd/pi-tick
 
 # 2. One-time CLI symlink (so you can run `pi-tick` from the terminal)
 ln -s ~/.pi/agent/tick/pi-tick.mjs ~/.local/bin/pi-tick
